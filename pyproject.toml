@@ -1,6 +1,6 @@
 [project]
 name = "eye-tracker-overlay"
-version = "1.0.0"
+version = "0.0.1"
 description = "Webcam-based gaze tracker with transparent always-on-top click-through screen overlay for streaming."
 requires-python = ">=3.11,<3.14"
 dependencies = [

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import asdict, dataclass
 import json
+import sys
 from pathlib import Path
 from typing import Literal
 
@@ -11,7 +12,11 @@ OverlayStyle = Literal["ghost", "ring", "dot", "trail"]
 CalibrationMode = Literal["9-point", "13-point", "16-point"]
 ResolutionPreset = Literal["1080p", "720p", "480p"]
 
-PROJECT_ROOT = Path(__file__).resolve().parents[2]
+if getattr(sys, "frozen", False):
+    # Packaged build: keep data/ and models/ next to the executable.
+    PROJECT_ROOT = Path(sys.executable).resolve().parent
+else:
+    PROJECT_ROOT = Path(__file__).resolve().parents[2]
 DATA_DIR = PROJECT_ROOT / "data"
 MODELS_DIR = PROJECT_ROOT / "models"
 CONFIG_PATH = DATA_DIR / "config.json"
