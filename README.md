@@ -1,35 +1,50 @@
 # EyeTracker Overlay
 
-Webcam-based gaze tracker with a transparent, always-on-top, click-through screen overlay — built for streaming (Windows).
+Webcam-based gaze tracker with a transparent, always-on-top, click-through screen overlay — built for streaming (Windows and Linux).
 
 ## Features
-- MediaPipe Face Landmarker + ResNet34 ONNX gaze model (DirectML acceleration)
+- MediaPipe Face Landmarker iris + head-pose tracking, plus a ResNet34 ONNX gaze model on the GPU (DirectML on Windows, WebGPU/Vulkan on Linux); without a fast GPU it falls back to iris-only tracking
 - 9 / 13 / 16-point calibration
 - Overlay styles: ghost, ring, dot, trail — adjustable color, size and opacity
 - Smoothing filter and blink detection
 
 ## Requirements
-- Windows 10/11
+- Windows 10/11, or Linux (tested on KDE Plasma Wayland with an AMD GPU)
 - Python 3.11 – 3.13
 - A webcam
 
 ## Installation
+
+### Windows
 ```bash
 python -m venv .venv
 .venv\Scripts\pip install -e .[dev]
 ```
+### Linux
+```bash
+uv sync --extra dev
+```
+- Your user must be in the `video` group to open the webcam (V4L2).
+- The GPU model runs through `onnxruntime-webgpu` (Vulkan); ROCm is not needed.
+- The app runs under XWayland (`QT_QPA_PLATFORM=xcb`) so the overlay can stay on top; set `QT_QPA_PLATFORM` yourself to override.
+- On first start the desktop asks you to approve the global shortcuts (xdg-desktop-portal). If you decline, use the buttons in the main window.
+
 The models (`models/`) are downloaded automatically on first run.
 
 ## Usage
-Run `Baslat.bat` or:
-```bash
-.venv\Scripts\python run.py
-```
+Windows: run `Baslat.bat` or `.venv\Scripts\python run.py`.
+
+Linux: run `./baslat.sh` or `.venv/bin/python run.py`.
+
+Global shortcuts: `Ctrl+Shift+E` overlay on/off, `Ctrl+Shift+C` calibrate, `Ctrl+Shift+P` pause, `Ctrl+Shift+R` recenter.
 Settings and calibration data are stored locally in `data/` (not tracked by git).
+
+Calibration files are saved as version 7. Older version 6 files still load (iris-only); recalibrate once to enable the GPU model. Older app versions cannot read version 7 files: recalibrate there or delete `data/calibration.json`.
 
 ## Tests
 ```bash
-.venv\Scripts\python -m pytest
+.venv\Scripts\python -m pytest      # Windows
+.venv/bin/python -m pytest           # Linux
 ```
 
 ## Models

@@ -8,7 +8,7 @@ Tasarım kararları için design.md D1–D8'e bak. Testler `tests/` altına yaz�
 ## 1. Kurulum ve başlatma
 
 - [x] 1.1 `pyproject.toml`'da onnxruntime bağımlılığını platforma göre ayır (D8), `uv lock` ile `uv.lock`'u yeniden üret ve `uv sync --extra dev` çalıştır. Doğrulama: `.venv/bin/python -c "import onnxruntime as o; print(o.get_available_providers())"` çıktısında `WebGpuExecutionProvider` görünmeli → Linux'ta temiz kurulum · model: haiku
-- [ ] 1.2 `baslat.sh` ekle (çalıştırılabilir; `.venv/bin/python run.py`, proje dizinine `cd`) ve README'ye Linux kurulum/başlatma bölümünü ekle (uv, V4L2 grubu `video`, KDE kısayol onayı, v7 kalibrasyon notu). Doğrulama: `./baslat.sh` uygulamayı açar → Linux başlatıcı · model: haiku
+- [x] 1.2 `baslat.sh` ekle (çalıştırılabilir; `.venv/bin/python run.py`, proje dizinine `cd`) ve README'ye Linux kurulum/başlatma bölümünü ekle (uv, V4L2 grubu `video`, KDE kısayol onayı, v7 kalibrasyon notu). Doğrulama: `./baslat.sh` uygulamayı açar → Linux başlatıcı · model: haiku
 
 ## 2. Kamera
 
