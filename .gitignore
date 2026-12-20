@@ -1,0 +1,8 @@
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+# Modeller ilk calistirmada otomatik indirilir
+models/
+# Kisisel kalibrasyon ve ayarlar
+data/

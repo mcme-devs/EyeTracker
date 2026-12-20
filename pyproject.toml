@@ -1,0 +1,21 @@
+[project]
+name = "eye-tracker-overlay"
+version = "1.0.0"
+description = "Webcam-based gaze tracker with transparent always-on-top click-through screen overlay for streaming."
+requires-python = ">=3.11,<3.14"
+dependencies = [
+    "mediapipe>=0.10.14",
+    "onnxruntime-directml>=1.18.0",
+    "opencv-python>=4.10.0",
+    "numpy>=1.26.0",
+    "PyQt6>=6.7.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0.0",
+]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]
