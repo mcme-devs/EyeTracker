@@ -23,3 +23,27 @@ def test_linux_launcher_is_executable_and_valid_bash() -> None:
     assert os.access(launcher, os.X_OK)
     subprocess.run(["bash", "-n", str(launcher)], check=True)
     assert ".venv/bin/python run.py" in launcher.read_text(encoding="utf-8")
+
+
+def test_linux_defaults_qt_platform_to_xcb() -> None:
+    from eye_tracker.main import configure_qt_platform
+
+    env: dict[str, str] = {}
+    configure_qt_platform(env, "linux")
+    assert env == {"QT_QPA_PLATFORM": "xcb"}
+
+
+def test_user_chosen_qt_platform_is_kept() -> None:
+    from eye_tracker.main import configure_qt_platform
+
+    env = {"QT_QPA_PLATFORM": "wayland"}
+    configure_qt_platform(env, "linux")
+    assert env == {"QT_QPA_PLATFORM": "wayland"}
+
+
+def test_windows_qt_platform_untouched() -> None:
+    from eye_tracker.main import configure_qt_platform
+
+    env: dict[str, str] = {}
+    configure_qt_platform(env, "win32")
+    assert env == {}

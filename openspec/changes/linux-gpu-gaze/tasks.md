@@ -16,7 +16,7 @@ Tasarım kararları için design.md D1–D8'e bak. Testler `tests/` altına yaz�
 
 ## 3. Linux pencere sistemi
 
-- [ ] 3.1 `main.main()` içinde Linux'ta `QApplication`'dan önce `os.environ.setdefault("QT_QPA_PLATFORM", "xcb")` çağır (D6). Mantığı test edilebilir küçük bir fonksiyona ayır ve iki durumu test et: değişken boş → `xcb`; `wayland` → değişmez → KDE Wayland oturumu, Kullanıcı platformu kendisi seçtiyse · model: haiku
+- [x] 3.1 `main.main()` içinde Linux'ta `QApplication`'dan önce `os.environ.setdefault("QT_QPA_PLATFORM", "xcb")` çağır (D6). Mantığı test edilebilir küçük bir fonksiyona ayır ve iki durumu test et: değişken boş → `xcb`; `wayland` → değişmez → KDE Wayland oturumu, Kullanıcı platformu kendisi seçtiyse · model: haiku
 
 ## 4. Çıkarım backend'i
 
