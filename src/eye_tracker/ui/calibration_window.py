@@ -87,7 +87,7 @@ class CalibrationWindow(QWidget):
         if self._phase != "collect" or obs.is_blinking:
             return
 
-        self._samples.append(obs.features.copy())
+        self._samples.append(obs.model_features().copy())
         if len(self._samples) >= self._current_step.samples_needed:
             self._commit_current_target()
 

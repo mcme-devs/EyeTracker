@@ -7,7 +7,7 @@ import sys
 import threading
 import time
 import urllib.request
-from typing import Optional
+from typing import Any, Callable, Optional, Sequence
 
 import cv2
 import mediapipe as mp
@@ -107,6 +107,13 @@ def _open_camera(
     return None, 0, 0
 
 
+def _load_neural_estimator() -> Any:
+    """Import lazily so a missing or broken onnxruntime only turns the AI signal off."""
+    from .neural_gaze import NeuralGazeEstimator
+
+    return NeuralGazeEstimator()
+
+
 class EyeTrackerThread(QThread):
     """Captures 1080p frames and extracts decoupled 3D iris + head-angle gaze at ~30 FPS."""
 
@@ -116,6 +123,7 @@ class EyeTrackerThread(QThread):
     status_changed = pyqtSignal(str, str)  # state_code, human_message
     resolution_changed = pyqtSignal(int, int)
     backend_changed = pyqtSignal(str)
+    ai_state_changed = pyqtSignal(bool)  # True while the ResNet34 signal feeds tracking
     fps_updated = pyqtSignal(float)
 
     def __init__(
@@ -129,6 +137,7 @@ class EyeTrackerThread(QThread):
         head_gain: float = 1.0,
         blink_threshold: float = 0.52,
         show_preview: bool = True,
+        neural_factory: Optional[Callable[[], Any]] = _load_neural_estimator,
     ) -> None:
         super().__init__()
         self._calibrator = calibrator
@@ -146,6 +155,61 @@ class EyeTrackerThread(QThread):
         self._running = True
         self._restart_camera = False
         self._last_features: Optional[np.ndarray] = None
+        self._neural_factory = neural_factory
+        self._neural: Optional[Any] = None  # NeuralGazeEstimator, or None when it failed to load
+
+    @property
+    def ai_enabled(self) -> bool:
+        return self._neural is not None and bool(self._neural.ai_enabled)
+
+    def backend_label(self) -> str:
+        """Which signal tracks the gaze and on what hardware, e.g. "Iris + AI · GPU (WebGPU)"."""
+        neural = self._neural
+        if neural is None:
+            return "Iris · CPU"
+        if neural.ai_enabled:
+            return f"Iris + AI · {neural.backend_label}"
+        if neural.disabled_reason == "slow":
+            return f"Iris · {neural.backend_label} yavas ({neural.latency_ms:.0f} ms)"
+        if neural.disabled_reason == "error":
+            return "Iris · AI hata verdi"
+        return f"Iris · {neural.backend_label}"
+
+    def _init_neural(self) -> None:
+        """Load the ResNet34 gaze model; any failure leaves tracking iris-only."""
+        self._neural = None
+        if self._neural_factory is None:
+            return
+        self.status_changed.emit("loading", "GPU bakis modeli hazirlaniyor...")
+        try:
+            self._neural = self._neural_factory()
+        except Exception:
+            self._neural = None
+
+    def _neural_signal(
+        self,
+        frame_bgr: np.ndarray,
+        landmarks: Sequence[Any],
+    ) -> Optional[np.ndarray]:
+        """ResNet34 [yaw, pitch] for this frame, or None while the AI signal is off."""
+        neural = self._neural
+        if neural is None or not neural.ai_enabled:
+            return None
+        fh, fw = frame_bgr.shape[:2]
+        bbox = neural.compute_face_bbox(landmarks, fw, fh)
+        if bbox is None:
+            return None
+        x1, y1, x2, y2 = bbox
+        result = neural.estimate_from_crop_bgr(frame_bgr[y1:y2, x1:x2])
+        if result is None:
+            if not neural.ai_enabled:
+                self.status_changed.emit(
+                    "ready", "GPU bakis modeli hata verdi; iris takibiyle devam ediliyor."
+                )
+                self.backend_changed.emit(self.backend_label())
+                self.ai_state_changed.emit(False)
+            return None
+        return np.array(result, dtype=np.float64)
 
     def recenter_now(self) -> bool:
         """Snap current gaze features to screen center (0.5, 0.5) to cancel posture drift."""
@@ -262,10 +326,12 @@ class EyeTrackerThread(QThread):
         try:
             lm_path = ensure_landmarker_model()
             landmarker = self._create_landmarker(lm_path)
-            self.backend_changed.emit("3B Iris")
         except Exception as exc:
             self.status_changed.emit("error", f"Model yuklenemedi: {exc}")
             return
+        self._init_neural()
+        self.backend_changed.emit(self.backend_label())
+        self.ai_state_changed.emit(self.ai_enabled)
 
         cap: Optional[cv2.VideoCapture] = None
         last_ts_ms = 0
@@ -369,10 +435,12 @@ class EyeTrackerThread(QThread):
                     )
 
                 if obs is not None:
+                    obs.neural = self._neural_signal(frame_bgr, landmarks)
+                    model_features = obs.model_features()
                     with self._lock:
-                        self._last_features = obs.features.copy()
+                        self._last_features = model_features.copy()
                     self.observation_ready.emit(obs)
-                    raw_x, raw_y = self._calibrator.predict(obs.features, head_gain=head_gain)
+                    raw_x, raw_y = self._calibrator.predict(model_features, head_gain=head_gain)
                     with self._lock:
                         sx, sy = self._smoother.update(
                             raw_x,
@@ -382,6 +450,8 @@ class EyeTrackerThread(QThread):
                         )
                     self.gaze_updated.emit(sx, sy, True, obs.is_blinking)
                 else:
+                    if self._neural is not None:
+                        self._neural.reset_bbox_filter()
                     self.gaze_updated.emit(0.5, 0.5, False, False)
 
                 if show_preview:
@@ -397,3 +467,5 @@ class EyeTrackerThread(QThread):
             if cap is not None:
                 cap.release()
             landmarker.close()
+            if self._neural is not None:
+                self._neural.close()
