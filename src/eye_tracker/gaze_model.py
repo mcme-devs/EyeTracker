@@ -554,6 +554,75 @@ def _fit_model(
     )
 
 
+CALIBRATION_FILE_VERSION = 7
+
+
+def _model_to_json(model: _RidgeModel) -> dict[str, Any]:
+    return {
+        "mean": model.mean.tolist(),
+        "std": model.std.tolist(),
+        "weights_x": model.weights_x.tolist(),
+        "weights_y": model.weights_y.tolist(),
+        "bias_offset": [model.bias_offset[0], model.bias_offset[1]],
+        "cv_rmse": model.cv_rmse,
+        "best_alpha": model.best_alpha,
+    }
+
+
+def _model_from_json(
+    layout: _FeatureLayout,
+    raw: Any,
+    default_cv_rmse: float = 0.0,
+) -> Optional[_RidgeModel]:
+    """Parse one model; None when it is missing or its shapes do not match the layout."""
+    if not isinstance(raw, dict):
+        return None
+    try:
+        mean = np.asarray(raw["mean"], dtype=np.float64)
+        std = np.asarray(raw["std"], dtype=np.float64)
+        wx = np.asarray(raw["weights_x"], dtype=np.float64)
+        wy = np.asarray(raw["weights_y"], dtype=np.float64)
+        bo = raw.get("bias_offset", [0.0, 0.0])
+        bias = (float(bo[0]), float(bo[1]))
+        cv_rmse = float(raw.get("cv_rmse", default_cv_rmse))
+        best_alpha = float(raw.get("best_alpha", 1.8))
+    except (KeyError, ValueError, TypeError, IndexError):
+        return None
+    if (
+        mean.shape != (layout.dim,)
+        or std.shape != (layout.dim,)
+        or wx.shape != (layout.x_basis_dim,)
+        or wy.shape != (layout.y_basis_dim,)
+        or not np.all(np.isfinite(std))
+        or np.any(std <= 0.0)
+    ):
+        return None
+    return _RidgeModel(
+        layout=layout,
+        mean=mean,
+        std=std,
+        weights_x=wx,
+        weights_y=wy,
+        cv_rmse=cv_rmse,
+        best_alpha=best_alpha,
+        bias_offset=bias,
+    )
+
+
+def _summary_from_json(raw: Any) -> Optional[CalibrationSummary]:
+    if not isinstance(raw, dict):
+        return None
+    fused_rmse = raw.get("fused_cv_rmse_norm")
+    return CalibrationSummary(
+        num_targets=int(raw.get("num_targets", 13)),
+        total_samples=int(raw.get("total_samples", 0)),
+        cv_rmse_norm=float(raw.get("cv_rmse_norm", 0.0)),
+        best_alpha=float(raw.get("best_alpha", 1.8)),
+        quality_label=str(raw.get("quality_label", "Kayitli")),
+        fused_cv_rmse_norm=float(fused_rmse) if fused_rmse is not None else None,
+    )
+
+
 @dataclass
 class GazeCalibrator:
     """Decoupled X/Y ridge calibrator: an iris-only model (7D) and, when the AI signal was
@@ -653,16 +722,14 @@ class GazeCalibrator:
         return float(np.clip(est_x, 0.0, 1.0)), float(np.clip(est_y, 0.0, 1.0))
 
     def save(self, path: Path = CALIBRATION_PATH) -> None:
+        """Write the calibration as version 7: the iris model, and the iris+AI model when fitted."""
         if self.iris is None:
             return
         path.parent.mkdir(parents=True, exist_ok=True)
         payload: dict[str, Any] = {
-            "version": 6,
-            "mean": self.iris.mean.tolist(),
-            "std": self.iris.std.tolist(),
-            "weights_x": self.iris.weights_x.tolist(),
-            "weights_y": self.iris.weights_y.tolist(),
-            "bias_offset": [self.iris.bias_offset[0], self.iris.bias_offset[1]],
+            "version": CALIBRATION_FILE_VERSION,
+            "iris": _model_to_json(self.iris),
+            "fused": _model_to_json(self.fused) if self.fused is not None else None,
         }
         if self.summary is not None:
             payload["summary"] = {
@@ -671,49 +738,35 @@ class GazeCalibrator:
                 "cv_rmse_norm": self.summary.cv_rmse_norm,
                 "best_alpha": self.summary.best_alpha,
                 "quality_label": self.summary.quality_label,
+                "fused_cv_rmse_norm": self.summary.fused_cv_rmse_norm,
             }
         path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
 
     def load(self, path: Path = CALIBRATION_PATH) -> bool:
+        """Load a version 7 file, or a version 6 file as the iris model; the file is never rewritten here."""
         if not path.exists():
             return False
         try:
             raw = json.loads(path.read_text(encoding="utf-8"))
-            if int(raw.get("version", 0)) != 6:
+            if not isinstance(raw, dict):
                 return False
-            mean = np.asarray(raw["mean"], dtype=np.float64)
-            std = np.asarray(raw["std"], dtype=np.float64)
-            wx = np.asarray(raw["weights_x"], dtype=np.float64)
-            wy = np.asarray(raw["weights_y"], dtype=np.float64)
-            if (
-                mean.shape != (RAW_FEATURE_DIM,)
-                or std.shape != (RAW_FEATURE_DIM,)
-                or wx.shape != (X_BASIS_DIM,)
-                or wy.shape != (Y_BASIS_DIM,)
-            ):
+            summary = _summary_from_json(raw.get("summary"))
+            version = int(raw.get("version", 0))
+            if version == 6:
+                iris = _model_from_json(IRIS_LAYOUT, raw, summary.cv_rmse_norm if summary else 0.0)
+                fused = None
+            elif version == CALIBRATION_FILE_VERSION:
+                iris = _model_from_json(IRIS_LAYOUT, raw.get("iris"))
+                # A damaged iris+AI section only drops that model; the iris model still loads.
+                fused = _model_from_json(FUSED_LAYOUT, raw.get("fused"))
+            else:
                 return False
-            bo = raw.get("bias_offset", [0.0, 0.0])
-            summary: Optional[CalibrationSummary] = None
-            if isinstance(raw.get("summary"), dict):
-                s = raw["summary"]
-                summary = CalibrationSummary(
-                    num_targets=int(s.get("num_targets", 13)),
-                    total_samples=int(s.get("total_samples", 0)),
-                    cv_rmse_norm=float(s.get("cv_rmse_norm", 0.0)),
-                    best_alpha=float(s.get("best_alpha", 1.8)),
-                    quality_label=str(s.get("quality_label", "Kayitli")),
-                )
-            self.iris = _RidgeModel(
-                layout=IRIS_LAYOUT,
-                mean=mean,
-                std=std,
-                weights_x=wx,
-                weights_y=wy,
-                cv_rmse=summary.cv_rmse_norm if summary else 0.0,
-                best_alpha=summary.best_alpha if summary else 1.8,
-                bias_offset=(float(bo[0]), float(bo[1])),
-            )
-            self.fused = None
+            if iris is None:
+                return False
+            if fused is None and summary is not None:
+                summary.fused_cv_rmse_norm = None
+            self.iris = iris
+            self.fused = fused
             self.summary = summary
             return True
         except (OSError, KeyError, ValueError, TypeError):
