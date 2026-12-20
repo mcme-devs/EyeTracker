@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import math
-from typing import Any, Optional, Sequence
+import statistics
+import sys
+import time
+from typing import Any, Callable, Optional, Sequence
 import urllib.request
 
 import cv2
@@ -20,6 +23,25 @@ _INV_STD_255 = (
     np.float32(1.0 / (255.0 * 0.225)),
 )
 _IDX_TENSOR = np.arange(90, dtype=np.float32)
+
+CPU_PROVIDER = "CPUExecutionProvider"
+GPU_PROVIDER_LABELS: dict[str, str] = {
+    "DmlExecutionProvider": "GPU (DirectML)",
+    "WebGpuExecutionProvider": "GPU (WebGPU)",
+}
+# Above this warm-up median the extra per-frame cost would cut the 30 FPS tracking loop.
+AI_MAX_LATENCY_MS = 25.0
+_WARMUP_RUNS = 3
+_TIMED_RUNS = 10
+
+
+def preferred_providers(platform: str = sys.platform) -> list[str]:
+    """GPU provider for this platform first, CPU last."""
+    if platform == "win32":
+        return ["DmlExecutionProvider", CPU_PROVIDER]
+    if platform.startswith("linux"):
+        return ["WebGpuExecutionProvider", CPU_PROVIDER]
+    return [CPU_PROVIDER]
 
 
 def ensure_gaze_onnx_model() -> str:
@@ -40,32 +62,41 @@ def _softmax(logits: np.ndarray) -> np.ndarray:
 
 
 class NeuralGazeEstimator:
-    """Runs ResNet-34 (Gaze360, 448x448) on DirectML GPU (~14 ms) or CPU.
+    """Runs ResNet-34 (Gaze360, 448x448) on the platform GPU, or CPU as a fallback.
 
-    Uses DirectML-tuned session options (`enable_mem_pattern=False`, `ORT_SEQUENTIAL`)
-    and C++ SIMD `cv2.dnn.blobFromImage` for minimal latency and CPU load.
+    The AI signal (`ai_enabled`) is on only when a GPU provider is active and the warm-up
+    median is at most `AI_MAX_LATENCY_MS`; otherwise callers keep iris-only tracking.
+    `disabled_reason` says why it is off: "no_gpu", "slow" or "error".
     """
 
-    def __init__(self, model_path: Optional[str] = None) -> None:
+    def __init__(
+        self,
+        model_path: Optional[str] = None,
+        *,
+        platform: str = sys.platform,
+        available_providers: Optional[Sequence[str]] = None,
+        session_factory: Callable[..., Any] = ort.InferenceSession,
+        clock: Callable[[], float] = time.perf_counter,
+    ) -> None:
         resolved = model_path or ensure_gaze_onnx_model()
-        sess_opts = ort.SessionOptions()
-        # Crucial for DirectML GPU performance: cuts GTX 1070 latency from ~28ms to ~14ms.
-        sess_opts.enable_mem_pattern = False
-        sess_opts.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
-        sess_opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
+        available = list(available_providers if available_providers is not None else ort.get_available_providers())
+        providers = [p for p in preferred_providers(platform) if p in available] or [CPU_PROVIDER]
 
-        preferred = ["DmlExecutionProvider", "CUDAExecutionProvider", "CPUExecutionProvider"]
-        available = ort.get_available_providers()
-        providers = [p for p in preferred if p in available] or ["CPUExecutionProvider"]
+        try:
+            self._session = session_factory(
+                resolved, sess_options=self._session_options(providers), providers=providers
+            )
+        except Exception:
+            if providers == [CPU_PROVIDER]:
+                raise
+            providers = [CPU_PROVIDER]
+            self._session = session_factory(
+                resolved, sess_options=self._session_options(providers), providers=providers
+            )
 
-        self._session = ort.InferenceSession(resolved, sess_options=sess_opts, providers=providers)
-        active = self._session.get_providers()
-        if "DmlExecutionProvider" in active:
-            self.backend_label = "GPU (DirectML)"
-        elif "CUDAExecutionProvider" in active:
-            self.backend_label = "GPU (CUDA)"
-        else:
-            self.backend_label = "CPU"
+        active = list(self._session.get_providers())
+        gpu = next((p for p in active if p in GPU_PROVIDER_LABELS), None)
+        self.backend_label = GPU_PROVIDER_LABELS[gpu] if gpu else "CPU"
 
         inp = self._session.get_inputs()[0]
         self._input_name = inp.name
@@ -74,6 +105,43 @@ class NeuralGazeEstimator:
         self._input_size = (w, h)
         self._output_names = [o.name for o in self._session.get_outputs()]
         self._smooth_bbox: Optional[np.ndarray] = None
+
+        self.latency_ms: Optional[float] = None
+        self.ai_enabled = False
+        self.disabled_reason: Optional[str] = "no_gpu"
+        if gpu is not None:
+            self._warm_up(clock)
+
+    @staticmethod
+    def _session_options(providers: Sequence[str]) -> ort.SessionOptions:
+        sess_opts = ort.SessionOptions()
+        sess_opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
+        if "DmlExecutionProvider" in providers:
+            # DirectML needs these: cuts GTX 1070 latency from ~28 ms to ~14 ms.
+            sess_opts.enable_mem_pattern = False
+            sess_opts.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
+        return sess_opts
+
+    def _warm_up(self, clock: Callable[[], float]) -> None:
+        w, h = self._input_size
+        blob = np.random.default_rng(0).random((1, 3, h, w), dtype=np.float32)
+        try:
+            for _ in range(_WARMUP_RUNS):
+                self._session.run(self._output_names, {self._input_name: blob})
+            timings: list[float] = []
+            for _ in range(_TIMED_RUNS):
+                start = clock()
+                self._session.run(self._output_names, {self._input_name: blob})
+                timings.append((clock() - start) * 1000.0)
+        except Exception:
+            self.disabled_reason = "error"
+            return
+        self.latency_ms = float(statistics.median(timings))
+        if self.latency_ms <= AI_MAX_LATENCY_MS:
+            self.ai_enabled = True
+            self.disabled_reason = None
+        else:
+            self.disabled_reason = "slow"
 
     def reset_bbox_filter(self) -> None:
         self._smooth_bbox = None
@@ -118,7 +186,9 @@ class NeuralGazeEstimator:
             return None
         return ix1, iy1, ix2, iy2
 
-    def _run_blob(self, blob: np.ndarray) -> tuple[float, float]:
+    def _run_blob(self, blob: np.ndarray) -> Optional[tuple[float, float]]:
+        if not self.ai_enabled:
+            return None
         blob[0, 0] *= _INV_STD_255[0]
         blob[0, 1] *= _INV_STD_255[1]
         blob[0, 2] *= _INV_STD_255[2]
@@ -134,8 +204,8 @@ class NeuralGazeEstimator:
         pitch_deg = float(np.sum(pitch_probs * _IDX_TENSOR, axis=1)[0] * 4.0 - 180.0)
         return math.radians(yaw_deg), math.radians(pitch_deg)
 
-    def estimate_from_crop_bgr(self, face_crop_bgr: np.ndarray) -> tuple[float, float]:
-        """Predict 3D gaze (yaw_rad, pitch_rad) directly from a BGR face crop using C++ blobFromImage."""
+    def estimate_from_crop_bgr(self, face_crop_bgr: np.ndarray) -> Optional[tuple[float, float]]:
+        """Predict 3D gaze (yaw_rad, pitch_rad) from a BGR face crop; None while the AI signal is off."""
         # swapRB=True converts BGR -> RGB; mean is applied in BGR order before swapRB.
         blob = cv2.dnn.blobFromImage(
             face_crop_bgr,
@@ -147,8 +217,8 @@ class NeuralGazeEstimator:
         )
         return self._run_blob(blob)
 
-    def estimate_from_crop_rgb(self, face_crop_rgb: np.ndarray) -> tuple[float, float]:
-        """Predict 3D gaze (yaw_rad, pitch_rad) from an RGB face crop."""
+    def estimate_from_crop_rgb(self, face_crop_rgb: np.ndarray) -> Optional[tuple[float, float]]:
+        """Predict 3D gaze (yaw_rad, pitch_rad) from an RGB face crop; None while the AI signal is off."""
         blob = cv2.dnn.blobFromImage(
             face_crop_rgb,
             scalefactor=1.0,
