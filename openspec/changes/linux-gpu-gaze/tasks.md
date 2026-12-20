@@ -12,7 +12,7 @@ Tasarım kararları için design.md D1–D8'e bak. Testler `tests/` altına yaz�
 
 ## 2. Kamera
 
-- [ ] 2.1 `tracker_thread`'e platforma göre `_camera_attempts(target_width)` ekle; `_open_camera` ve `enumerate_cameras` bunu kullansın (D5). Test: `sys.platform` monkeypatch ile Windows listesi bugünküyle aynı, Linux listesi V4L2+MJPG / V4L2 / ANY olmalı. Doğrulama: `/dev/video0` ile takip açılır → Linux webcam, Linux'ta kamera listesi, Windows davranışı değişmez · model: haiku
+- [x] 2.1 `tracker_thread`'e platforma göre `_camera_attempts(target_width)` ekle; `_open_camera` ve `enumerate_cameras` bunu kullansın (D5). Test: `sys.platform` monkeypatch ile Windows listesi bugünküyle aynı, Linux listesi V4L2+MJPG / V4L2 / ANY olmalı. Doğrulama: `/dev/video0` ile takip açılır → Linux webcam, Linux'ta kamera listesi, Windows davranışı değişmez · model: haiku
 
 ## 3. Linux pencere sistemi
 

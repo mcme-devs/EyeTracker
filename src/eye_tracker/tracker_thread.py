@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import sys
 import threading
 import time
 import urllib.request
@@ -27,11 +28,34 @@ from .gaze_model import GazeCalibrator, GazeObservation, extract_gaze_observatio
 os.environ.setdefault("OPENCV_LOG_LEVEL", "ERROR")
 
 
+def _camera_attempts(target_width: int) -> list[tuple[int, bool]]:
+    """Return (backend, use_mjpg) pairs to try in order for this platform.
+
+    MJPG is tried first at 1280 px and above, where raw YUYV cannot hold 30 FPS over USB.
+    """
+    want_mjpg = target_width >= 1280
+    if sys.platform.startswith("linux"):
+        return [
+            (cv2.CAP_V4L2, want_mjpg),
+            (cv2.CAP_V4L2, False),
+            (cv2.CAP_ANY, False),
+        ]
+    if sys.platform == "win32":
+        return [
+            (cv2.CAP_DSHOW, want_mjpg),
+            (cv2.CAP_DSHOW, False),
+            (cv2.CAP_MSMF, False),
+            (cv2.CAP_ANY, False),
+        ]
+    return [(cv2.CAP_ANY, False)]
+
+
 def enumerate_cameras(max_index: int = 4) -> list[tuple[int, str]]:
-    """Probe available camera indices cleanly on Windows."""
+    """Probe available camera indices with the platform's primary capture backend."""
+    primary_backend = _camera_attempts(0)[0][0]
     found: list[tuple[int, str]] = []
     for idx in range(max_index + 1):
-        cap = cv2.VideoCapture(idx, cv2.CAP_DSHOW)
+        cap = cv2.VideoCapture(idx, primary_backend)
         if not cap.isOpened():
             cap.release()
             continue
@@ -60,14 +84,8 @@ def _open_camera(
     target_width: int = 1920,
     target_height: int = 1080,
 ) -> tuple[Optional[cv2.VideoCapture], int, int]:
-    """Open webcam at target resolution (preferring DirectShow + MJPG for locked 30 FPS 1080p)."""
-    attempts: list[tuple[int, bool]] = [
-        (cv2.CAP_DSHOW, target_width >= 1280),
-        (cv2.CAP_DSHOW, False),
-        (cv2.CAP_MSMF, False),
-        (cv2.CAP_ANY, False),
-    ]
-    for backend, use_mjpg in attempts:
+    """Open webcam at target resolution, preferring MJPG for locked 30 FPS 1080p."""
+    for backend, use_mjpg in _camera_attempts(target_width):
         cap = cv2.VideoCapture(index, backend)
         if not cap.isOpened():
             cap.release()
