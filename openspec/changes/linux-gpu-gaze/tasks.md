@@ -32,7 +32,7 @@ Tasarım kararları için design.md D1–D8'e bak. Testler `tests/` altına yaz�
 ## 6. Takip hattı ve arayüz
 
 - [x] 6.1 `EyeTrackerThread.run` içinde şunları yap: yükleme aşamasında `NeuralGazeEstimator`'ı oluştur (istisna olursa AI kapalı); AI açıksa her karede yüz kutusunu al, aynalanmış BGR kareden kes ve `obs.neural`'ı doldur; `predict(obs.model_features())` çağır; `backend_changed` ile `Iris + AI · GPU (WebGPU)` / `Iris · CPU` biçiminde etiket yay; çalışırken AI kapanırsa `status_changed` ile bildir ve etiketi güncelle. Kalibrasyon penceresi `obs.model_features()` toplasın. Test: sahte estimator ile bir kare işleme yolu → `neural` dolu ve 9B tahmin; estimator hata verince 7B tahmin ve tek bir durum mesajı → Hızlı GPU, Sürücü hatası, AI ile kalibre edilip GPU'suz açılış, Oturum içinde AI kapanırsa · model: sonnet
-- [ ] 6.2 `MainWindow`'da backend etiketi yeni metni göstersin. AI açık ve `not has_fused` iken kalibrasyon alanında "AI için yeniden kalibre et" önerisi görünsün. Kalibrasyon özeti iki modelin RMSE değerini göstersin. Test: offscreen Qt'de üç durum (AI açık+fused, AI açık+yalnızca iris, AI kapalı) için etiket ve öneri metinleri → AI açık, AI kapalı, Eski dosya ve AI açık, AI açıkken kalibrasyon · model: sonnet
+- [x] 6.2 `MainWindow`'da backend etiketi yeni metni göstersin. AI açık ve `not has_fused` iken kalibrasyon alanında "AI için yeniden kalibre et" önerisi görünsün. Kalibrasyon özeti iki modelin RMSE değerini göstersin. Test: offscreen Qt'de üç durum (AI açık+fused, AI açık+yalnızca iris, AI kapalı) için etiket ve öneri metinleri → AI açık, AI kapalı, Eski dosya ve AI açık, AI açıkken kalibrasyon · model: sonnet
 
 ## 7. Global kısayollar
 

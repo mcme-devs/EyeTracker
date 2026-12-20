@@ -185,6 +185,36 @@ QSlider::handle:horizontal {
 """
 
 
+_BADGE_OK = "#34D399"
+_BADGE_WARN = "#FBBF24"
+
+
+def calibration_badge(calibrator: GazeCalibrator, ai_enabled: bool, screen_diag_px: float) -> tuple[str, str]:
+    """Calibration badge text and color for the model in use; suggests recalibrating for AI
+    when the AI signal is on but the calibration has no iris+AI model (e.g. an old v6 file)."""
+
+    def px(rmse: float) -> int:
+        return int(round(rmse * screen_diag_px * 0.7))
+
+    if not calibrator.is_calibrated:
+        return "Kalibre edilmedi (Tahmini mod)", _BADGE_WARN
+    s = calibrator.summary
+    needs_ai_recalibration = ai_enabled and not calibrator.has_fused
+    if s is None:
+        if needs_ai_recalibration:
+            return "Kayitli kalibrasyon · AI icin yeniden kalibre et", _BADGE_WARN
+        return "Kayitli kalibrasyon aktif", _BADGE_OK
+    iris_px = px(s.cv_rmse_norm)
+    if calibrator.has_fused and s.fused_cv_rmse_norm is not None:
+        fused_px = px(s.fused_cv_rmse_norm)
+        if ai_enabled:
+            return f"{s.quality_label} · AI ~{fused_px} px, Iris ~{iris_px} px", _BADGE_OK
+        return f"Iris ~{iris_px} px (AI kapali; AI ile ~{fused_px} px)", _BADGE_OK
+    if needs_ai_recalibration:
+        return f"Iris ~{iris_px} px · AI icin yeniden kalibre et", _BADGE_WARN
+    return f"{s.quality_label} (~{iris_px} px)", _BADGE_OK
+
+
 class MainWindow(QMainWindow):
     """Compact control window managing camera tracking, calibration, and screen overlay."""
 
@@ -202,8 +232,9 @@ class MainWindow(QMainWindow):
         self._color_buttons: dict[str, QPushButton] = {}
         self._last_camera_state = "loading"
         self._active_res_text = "--"
-        self._active_backend = "3B AI"
+        self._active_backend = "Yukleniyor"
         self._active_fps = 0.0
+        self._ai_enabled = False
 
         self.setWindowTitle("EyeTracker Overlay")
         self.setWindowIcon(_create_app_icon(self._config.overlay_color))
@@ -238,6 +269,7 @@ class MainWindow(QMainWindow):
         self._tracker.status_changed.connect(self._on_status_changed)
         self._tracker.resolution_changed.connect(self._on_resolution_changed)
         self._tracker.backend_changed.connect(self._on_backend_changed)
+        self._tracker.ai_state_changed.connect(self._on_ai_state_changed)
         self._tracker.fps_updated.connect(self._on_fps_updated)
         self._tracker.start()
 
@@ -619,19 +651,11 @@ class MainWindow(QMainWindow):
             )
 
     def _refresh_calibration_badge(self) -> None:
-        if self._calibrator.is_calibrated:
-            s = self._calibrator.summary
-            if s is not None:
-                screen = self._get_selected_screen()
-                diag = (screen.geometry().width() ** 2 + screen.geometry().height() ** 2) ** 0.5
-                px_err = int(round(s.cv_rmse_norm * diag * 0.7))
-                self._cal_badge.setText(f"{s.quality_label} (~{px_err} px)")
-            else:
-                self._cal_badge.setText("Kayitli kalibrasyon aktif")
-            self._cal_badge.setStyleSheet("color: #34D399; font-size: 11px; font-weight: 600;")
-        else:
-            self._cal_badge.setText("Kalibre edilmedi (Tahmini mod)")
-            self._cal_badge.setStyleSheet("color: #FBBF24; font-size: 11px; font-weight: 600;")
+        geo = self._get_selected_screen().geometry()
+        diag = (geo.width() ** 2 + geo.height() ** 2) ** 0.5
+        text, color = calibration_badge(self._calibrator, self._ai_enabled, diag)
+        self._cal_badge.setText(text)
+        self._cal_badge.setStyleSheet(f"color: {color}; font-size: 11px; font-weight: 600;")
 
     def _refresh_toggle_styles(self) -> None:
         if self._config.overlay_enabled:
@@ -683,6 +707,10 @@ class MainWindow(QMainWindow):
     def _on_backend_changed(self, label: str) -> None:
         self._active_backend = label
         self._update_metrics_badge()
+
+    def _on_ai_state_changed(self, enabled: bool) -> None:
+        self._ai_enabled = bool(enabled)
+        self._refresh_calibration_badge()
 
     def _on_fps_updated(self, fps: float) -> None:
         self._active_fps = fps
