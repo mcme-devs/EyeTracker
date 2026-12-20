@@ -98,15 +98,18 @@ Motivasyon için proposal.md → Why bölümüne bak. Bugünkü durum:
 - **Reddedilen:** Wayland'a özgü layer-shell. PyQt6'da LayerShellQt bağlaması yok.
 
 ### D7 — Linux kısayolları (`ui/portal_hotkeys.py`)
-- Sınıf: `PortalHotkeyManager(QObject)`, PyQt6.QtDBus ile yazılır. Arayüzü `GlobalHotkeyManager`'a benzer: `register_all(callbacks)`, `unregister_all()` ve `status_changed(str)` sinyali.
+- Sınıf: `PortalHotkeyManager(QObject)`. Arayüzü `GlobalHotkeyManager`'a benzer: `register_all(callbacks)`, `unregister_all()` ve `status_changed(str)` sinyali.
+- **D-Bus kütüphanesi:** `jeepney` (yalnızca Linux bağımlılığı); bir worker iş parçacığında engelleyici bağlantı kullanılır ve tetiklenen kısayollar ana Qt iş parçacığına sinyalle taşınır.
+  - Uygulama sırasında değişti, sebebi: PyQt6.QtDBus `a(sa{sv})` dizisini marshal edemiyor; süreç libdbus "expected type array" hatasıyla çöküyor ya da yapı tipi kayıtlı değil diyor (2026-12-20'de denendi).
 - **Akış:**
-  1. Uygulama kimliğini tanıtmak için `org.freedesktop.host.portal.Registry.Register("io.github.eyetracker.Overlay", {})` çağrılır (hata yutulur).
-  2. `CreateSession({handle_token, session_handle_token})` çağrılır ve dönen `Request`'in `Response` sinyali beklenir.
-  3. Kısayollar bağlanır: `BindShortcuts(session, [("toggle-overlay", {description, preferred_trigger: "CTRL+SHIFT+E"}), ...], "", {handle_token})`.
-  4. `Activated(session, id, ts, opts)` sinyali gelince `id`'ye göre geri çağrı çalıştırılır.
+  1. `~/.local/share/applications/io.github.eyetracker.Overlay.desktop` dosyası yazılır ya da güncellenir (Exec → `baslat.sh`, donmuş derlemede çalıştırılabilir dosya).
+  2. `org.freedesktop.host.portal.Registry.Register("io.github.eyetracker.Overlay", {})` çağrılır.
+  3. `CreateSession` çağrılır.
+  4. `BindShortcuts` çağrılır; önerilen tetikleyiciler `CTRL+SHIFT+e/c/p/r`.
+  5. `Activated` sinyali gelince geri çağrı çalıştırılır.
+  - Uygulama sırasında değişti, sebebi: Registry, `.desktop` dosyası olmadan "App info not found" hatası veriyor. Bu durumda portal, kısayolları süreci başlatan uygulamanın (terminal, IDE) bölümüne yazıyor (2026-12-20'de gözlendi). Dosya ayrıca uygulamayı masaüstü menüsüne ekler.
 - Hata, red ya da portal olmaması durumunda `status_changed` sinyali Türkçe bir mesaj taşır ve uygulama çalışmaya devam eder.
-- `MainWindow._setup_hotkeys`, Windows'ta `GlobalHotkeyManager`'ı, Linux'ta `PortalHotkeyManager`'ı kullanır. Eylem geri çağrıları ortaktır.
-- Modül içinde `.desktop` dosyası yazılmaz; uygulama kimliği yalnızca Registry ile verilir.
+- `MainWindow._setup_hotkeys`, Windows'ta `GlobalHotkeyManager`'ı, Linux'ta `PortalHotkeyManager`'ı içe aktarır. Eylem geri çağrıları ortaktır.
 - **Reddedilenler:** KGlobalAccel (yalnızca KDE'de var); X11 `XGrabKey` (XWayland'da yalnızca pencere odaktayken çalışır).
 
 ### D8 — Bağımlılıklar
@@ -115,6 +118,7 @@ Motivasyon için proposal.md → Why bölümüne bak. Bugünkü durum:
 ```toml
 "onnxruntime-directml>=1.18.0; sys_platform == 'win32'",
 "onnxruntime-webgpu>=1.27.0; sys_platform == 'linux'",
+"jeepney>=0.8.0; sys_platform == 'linux'",
 ```
 
 `uv.lock` yeniden üretilir ve repoya eklenir. Bugün izlenmiyor; bu değişiklikle izlenmeye başlar.

@@ -7,6 +7,7 @@ dependencies = [
     "mediapipe>=0.10.14",
     "onnxruntime-directml>=1.18.0; sys_platform == 'win32'",
     "onnxruntime-webgpu>=1.27.0; sys_platform == 'linux'",
+    "jeepney>=0.8.0; sys_platform == 'linux'",
     "opencv-python>=4.10.0",
     "numpy>=1.26.0",
     "PyQt6>=6.7.0",

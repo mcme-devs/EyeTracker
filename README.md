@@ -27,7 +27,7 @@ uv sync --extra dev
 - Your user must be in the `video` group to open the webcam (V4L2).
 - The GPU model runs through `onnxruntime-webgpu` (Vulkan); ROCm is not needed.
 - The app runs under XWayland (`QT_QPA_PLATFORM=xcb`) so the overlay can stay on top; set `QT_QPA_PLATFORM` yourself to override.
-- On first start the desktop asks you to approve the global shortcuts (xdg-desktop-portal). If you decline, use the buttons in the main window.
+- Global shortcuts go through xdg-desktop-portal. On first start the app writes `~/.local/share/applications/io.github.eyetracker.Overlay.desktop` so the desktop can identify it (it also appears in the app menu); the desktop may ask you to approve the shortcuts. If you decline, use the buttons in the main window. You can change the keys in System Settings → Shortcuts → EyeTracker Overlay.
 
 The models (`models/`) are downloaded automatically on first run.
 

@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from typing import Optional
+import sys
+from typing import Any, Optional
 
 from PyQt6.QtCore import Qt, QSize
 from PyQt6.QtGui import QAction, QColor, QIcon, QImage, QPainter, QPen, QPixmap, QScreen
@@ -29,15 +30,6 @@ from ..gaze_model import CalibrationSummary, GazeCalibrator
 from ..tracker_thread import EyeTrackerThread, enumerate_cameras
 from .calibration_window import CalibrationWindow
 from .overlay_window import GazeOverlayWindow
-from .win32_overlay import (
-    MOD_CONTROL,
-    MOD_SHIFT,
-    VK_C,
-    VK_E,
-    VK_P,
-    VK_R,
-    GlobalHotkeyManager,
-)
 
 
 def _create_app_icon(color_hex: str = "#22D3EE") -> QIcon:
@@ -551,6 +543,11 @@ class MainWindow(QMainWindow):
         tip.setObjectName("Muted")
         tip.setWordWrap(True)
         layout.addWidget(tip)
+        self._hotkey_status = QLabel("")
+        self._hotkey_status.setObjectName("Muted")
+        self._hotkey_status.setWordWrap(True)
+        self._hotkey_status.setVisible(False)
+        layout.addWidget(self._hotkey_status)
 
     def _setup_tray(self) -> None:
         self._tray = QSystemTrayIcon(_create_app_icon(self._config.overlay_color), self)
@@ -578,33 +575,42 @@ class MainWindow(QMainWindow):
         self._tray.activated.connect(self._on_tray_activated)
         self._tray.show()
 
+    def _hotkey_actions(self) -> dict[str, Any]:
+        return {
+            "toggle-overlay": self.toggle_overlay,
+            "calibrate": self.start_calibration,
+            "pause": self.toggle_pause,
+            "recenter": self.recenter_gaze,
+        }
+
     def _setup_hotkeys(self) -> None:
-        self._hotkeys = GlobalHotkeyManager()
-        self._app.installNativeEventFilter(self._hotkeys)
-        self._hotkeys.register(
-            GlobalHotkeyManager.HOTKEY_TOGGLE_OVERLAY,
-            MOD_CONTROL | MOD_SHIFT,
-            VK_E,
-            self.toggle_overlay,
-        )
-        self._hotkeys.register(
-            GlobalHotkeyManager.HOTKEY_CALIBRATE,
-            MOD_CONTROL | MOD_SHIFT,
-            VK_C,
-            self.start_calibration,
-        )
-        self._hotkeys.register(
-            GlobalHotkeyManager.HOTKEY_PAUSE,
-            MOD_CONTROL | MOD_SHIFT,
-            VK_P,
-            self.toggle_pause,
-        )
-        self._hotkeys.register(
-            GlobalHotkeyManager.HOTKEY_RECENTER,
-            MOD_CONTROL | MOD_SHIFT,
-            VK_R,
-            self.recenter_gaze,
-        )
+        """Windows: RegisterHotKey. Linux: the desktop portal. Elsewhere: none."""
+        self._hotkeys: Optional[Any] = None
+        actions = self._hotkey_actions()
+        if sys.platform == "win32":
+            from .win32_overlay import MOD_CONTROL, MOD_SHIFT, VK_C, VK_E, VK_P, VK_R, GlobalHotkeyManager
+
+            hotkeys = GlobalHotkeyManager()
+            self._app.installNativeEventFilter(hotkeys)
+            for hotkey_id, vk, action in (
+                (GlobalHotkeyManager.HOTKEY_TOGGLE_OVERLAY, VK_E, "toggle-overlay"),
+                (GlobalHotkeyManager.HOTKEY_CALIBRATE, VK_C, "calibrate"),
+                (GlobalHotkeyManager.HOTKEY_PAUSE, VK_P, "pause"),
+                (GlobalHotkeyManager.HOTKEY_RECENTER, VK_R, "recenter"),
+            ):
+                hotkeys.register(hotkey_id, MOD_CONTROL | MOD_SHIFT, vk, actions[action])
+            self._hotkeys = hotkeys
+        elif sys.platform.startswith("linux"):
+            from .portal_hotkeys import PortalHotkeyManager
+
+            portal = PortalHotkeyManager()
+            portal.status_changed.connect(self._on_hotkey_status)
+            portal.register_all(actions)
+            self._hotkeys = portal
+
+    def _on_hotkey_status(self, message: str) -> None:
+        self._hotkey_status.setText(message)
+        self._hotkey_status.setVisible(True)
 
     def _populate_cameras(self) -> None:
         self._camera_combo.blockSignals(True)
@@ -953,7 +959,8 @@ class MainWindow(QMainWindow):
             return
         self._shutting_down = True
         self._config.save()
-        self._hotkeys.unregister_all()
+        if self._hotkeys is not None:
+            self._hotkeys.unregister_all()
         self._tracker.stop()
         self._tracker.wait(2000)
         self._overlay.close()
