@@ -37,7 +37,7 @@ Tasarım kararları için design.md D1–D8'e bak. Testler `tests/` altına yaz�
 ## 7. Global kısayollar
 
 - [x] 7.1 `ui/portal_hotkeys.py` içinde `PortalHotkeyManager`'ı yaz (D7): Registry.Register, CreateSession, BindShortcuts (önerilen tetikleyiciler CTRL+SHIFT+E/C/P/R), Activated→geri çağrı, hata ya da redde `status_changed`. `MainWindow._setup_hotkeys` platforma göre yöneticiyi seçsin, eylem geri çağrıları ortak olsun. Test: oturum veri yolu olmayan bir ortamda (`DBUS_SESSION_BUS_ADDRESS` geçersiz) yönetici çökmeden `status_changed` yayar. Bu makinede elle doğrula: KDE onay penceresi çıkar, onaydan sonra başka bir uygulama öndeyken Ctrl+Shift+E overlay'i açıp kapatır → İlk açılış, Portal yok ya da reddedildi · model: sonnet
-- [ ] 7.2 Platform ayrımını test et: Linux'ta `main_window` içe aktarılınca `ctypes.windll`'e erişilmez ve Windows yöneticisi kaydedilmez; Windows'ta `portal_hotkeys` içe aktarılmaz (içe aktarma `MainWindow._setup_hotkeys` içinde, platform dalında yapılır). Mevcut `test_win32_overlay_click_through_topmost_and_hotkey_filter` geçer. Windows'ta gerçek çalıştırma bu makinede yapılamaz; prove'a "Windows'ta doğrulanmadı" diye not edilir → Windows'ta kısayol · model: haiku
+- [x] 7.2 Platform ayrımını test et: Linux'ta `main_window` içe aktarılınca `ctypes.windll`'e erişilmez ve Windows yöneticisi kaydedilmez; Windows'ta `portal_hotkeys` içe aktarılmaz (içe aktarma `MainWindow._setup_hotkeys` içinde, platform dalında yapılır). Mevcut `test_win32_overlay_click_through_topmost_and_hotkey_filter` geçer. Windows'ta gerçek çalıştırma bu makinede yapılamaz; prove'a "Windows'ta doğrulanmadı" diye not edilir → Windows'ta kısayol · model: haiku
 
 ## 8. Uçtan uca kontrol
 
