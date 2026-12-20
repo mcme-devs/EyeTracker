@@ -1,28 +1,39 @@
 # EyeTracker Overlay
 
-Webcam tabanlı göz takibi + yayınlar için şeffaf, her zaman üstte, tıklama geçirgen ekran overlay'i (Windows).
+Webcam-based gaze tracker with a transparent, always-on-top, click-through screen overlay — built for streaming (Windows).
 
-## Özellikler
-- MediaPipe Face Landmarker + ResNet34 ONNX gaze modeli (DirectML hızlandırma)
-- 9 / 13 / 16 noktalı kalibrasyon
-- Overlay stilleri: ghost, ring, dot, trail; renk/boyut/opaklık ayarı
-- Yumuşatma filtresi ve göz kırpma algılama
+## Features
+- MediaPipe Face Landmarker + ResNet34 ONNX gaze model (DirectML acceleration)
+- 9 / 13 / 16-point calibration
+- Overlay styles: ghost, ring, dot, trail — adjustable color, size and opacity
+- Smoothing filter and blink detection
 
-## Kurulum
+## Requirements
+- Windows 10/11
+- Python 3.11 – 3.13
+- A webcam
+
+## Installation
 ```bash
 python -m venv .venv
 .venv\Scripts\pip install -e .[dev]
 ```
-Python 3.11–3.13 gerekir. Modeller (`models/`) ilk çalıştırmada otomatik indirilir.
+The models (`models/`) are downloaded automatically on first run.
 
-## Çalıştırma
-`Baslat.bat` veya `python run.py`
+## Usage
+Run `Baslat.bat` or:
+```bash
+.venv\Scripts\python run.py
+```
+Settings and calibration data are stored locally in `data/` (not tracked by git).
 
-## Test
+## Tests
 ```bash
 .venv\Scripts\python -m pytest
 ```
 
-## Kullanılan modeller
-- [MediaPipe Face Landmarker](https://ai.google.dev/edge/mediapipe/solutions/vision/face_landmarker)
+## Models
+- [MediaPipe Face Landmarker](https://ai.google.dev/edge/mediapipe/solutions/vision/face_landmarker) (Google)
 - [yakhyo/gaze-estimation](https://github.com/yakhyo/gaze-estimation) — ResNet34 gaze weights
+
+Model weights are subject to their respective licenses.

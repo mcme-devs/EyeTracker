@@ -1,8 +1,39 @@
-.venv/
+# Python
 __pycache__/
-*.pyc
+*.py[cod]
+*.egg-info/
+build/
+dist/
+
+# Virtual environments
+.venv/
+venv/
+env/
+
+# Test / tooling caches
 .pytest_cache/
-# Modeller ilk calistirmada otomatik indirilir
+.coverage
+htmlcov/
+.mypy_cache/
+.ruff_cache/
+
+# Models (downloaded automatically on first run)
 models/
-# Kisisel kalibrasyon ve ayarlar
+*.onnx
+*.task
+
+# Personal calibration and settings
 data/
+
+# Secrets
+.env
+.env.*
+
+# Editors / OS
+.vscode/
+.idea/
+.claude/
+*.log
+Thumbs.db
+desktop.ini
+.DS_Store
