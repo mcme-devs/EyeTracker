@@ -21,7 +21,7 @@ Tasarım kararları için design.md D1–D8'e bak. Testler `tests/` altına yaz�
 ## 4. Çıkarım backend'i
 
 - [x] 4.1 `NeuralGazeEstimator`'a şunları ekle: platforma göre sağlayıcı tercih sırası, oturum açılamazsa CPU ile yeniden açma, ısınma ölçümü (3 ısınma + 10 ölçüm, medyan ≤ 25 ms), `ai_enabled`, `disabled_reason` ve `backend_label` (D1). DirectML'e özgü oturum ayarlarını yalnızca DirectML'de uygula. Testleri sahte bir `ort` oturumuyla yaz (sağlayıcı listesi, gecikme ve hata enjekte edilebilir): Linux→WebGPU, Windows→DML, GPU yok→CPU ve AI kapalı, yavaş→AI kapalı, hızlı→AI açık. Ayrıca makinede gerçek modelle bir kez çalıştırıp `GPU (WebGPU)` ve `ai_enabled=True` sonucunu gözle → Linux'ta AMD kart, Windows'ta DirectML kartı, GPU sağlayıcısı yok, Hızlı GPU, Yalnızca CPU, Yavaş GPU · model: sonnet
-- [ ] 4.2 Çıkarım metodu istisnayı yutsun: `ai_enabled=False`, `disabled_reason="error"`, dönüş `None`. Testte sahte oturum `run` sırasında istisna fırlatır; sonraki çağrılar oturuma gitmeden `None` döner → Sürücü hatası · model: haiku
+- [x] 4.2 Çıkarım metodu istisnayı yutsun: `ai_enabled=False`, `disabled_reason="error"`, dönüş `None`. Testte sahte oturum `run` sırasında istisna fırlatır; sonraki çağrılar oturuma gitmeden `None` döner → Sürücü hatası · model: haiku
 
 ## 5. Çift model kalibrasyonu
 

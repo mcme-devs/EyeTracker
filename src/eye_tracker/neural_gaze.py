@@ -193,10 +193,16 @@ class NeuralGazeEstimator:
         blob[0, 1] *= _INV_STD_255[1]
         blob[0, 2] *= _INV_STD_255[2]
 
-        yaw_logits, pitch_logits = self._session.run(
-            self._output_names,
-            {self._input_name: blob},
-        )
+        try:
+            yaw_logits, pitch_logits = self._session.run(
+                self._output_names,
+                {self._input_name: blob},
+            )
+        except Exception:
+            # A driver or provider failure turns the AI signal off for the rest of the session.
+            self.ai_enabled = False
+            self.disabled_reason = "error"
+            return None
         yaw_probs = _softmax(yaw_logits)
         pitch_probs = _softmax(pitch_logits)
 

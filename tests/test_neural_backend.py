@@ -136,3 +136,17 @@ def test_ai_off_estimate_returns_none() -> None:
     est, _, sessions = _build("linux", ["CPUExecutionProvider"])
     assert est.estimate_from_crop_bgr(np.zeros((120, 100, 3), dtype=np.uint8)) is None
     assert sessions[0].run_calls == 0
+
+
+def test_runtime_error_turns_ai_off_for_the_session() -> None:
+    # Warm-up uses runs 1-13; the first real estimate (run 14) fails.
+    est, _, sessions = _build(
+        "linux", ["WebGpuExecutionProvider", "CPUExecutionProvider"], fail_on_run=14
+    )
+    assert est.ai_enabled
+    crop = np.zeros((120, 100, 3), dtype=np.uint8)
+    assert est.estimate_from_crop_bgr(crop) is None
+    assert not est.ai_enabled and est.disabled_reason == "error"
+    calls_after_failure = sessions[0].run_calls
+    assert est.estimate_from_crop_bgr(crop) is None
+    assert sessions[0].run_calls == calls_after_failure
