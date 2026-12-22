@@ -1,4 +1,4 @@
-"""Unit and integration tests for decoupled 3D-iris gaze model (v6), filters, and Win32 overlay."""
+"""Unit and integration tests for decoupled 3D-iris gaze model, filters, and Win32 overlay."""
 
 from __future__ import annotations
 
@@ -179,7 +179,7 @@ def test_decoupled_calibrator_has_zero_cross_axis_leakage_and_recenter(tmp_path:
     assert abs(rx - 0.50) < 1e-4
     assert abs(ry - 0.50) < 1e-4
 
-    # Persistence round-trip (v6)
+    # Persistence round-trip
     cal_file = tmp_path / "cal.json"
     cal.save(cal_file)
     cal2 = GazeCalibrator()
@@ -242,9 +242,9 @@ def test_win32_overlay_click_through_topmost_and_hotkey_filter() -> None:
             show_trail=True,
         )
         overlay.update_gaze(0.45, 0.55, face_detected=True, is_blinking=False)
-        overlay._visibility_alpha = 1.0
-        overlay._trail.append((0.40, 0.50))
-        overlay._trail.append((0.45, 0.55))
+        overlay.own._visibility_alpha = 1.0
+        overlay.own._trail.append((0.40, 0.50))
+        overlay.own._trail.append((0.45, 0.55))
         overlay.repaint()
         app.processEvents()
 

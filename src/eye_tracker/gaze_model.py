@@ -1,4 +1,4 @@
-"""Strictly decoupled X/Y 3D-iris + head-angle gaze model (v6).
+"""Strictly decoupled X/Y 3D-iris + head-angle gaze model, optionally fused with ResNet34 gaze.
 
 Designed for desktop monitors including below-monitor phone/webcam setups:
 - X axis uses ONLY horizontal signals: [iris_x, blend_x, head_yaw]
@@ -58,6 +58,13 @@ class GazeObservation:
     eye_corners_xy: list[tuple[float, float]]
     head_yaw: float
     head_pitch: float
+    neural: Optional[np.ndarray] = None  # shape (2,): ResNet34 [yaw, pitch] in radians, AI signal only
+
+    def model_features(self) -> np.ndarray:
+        """9D [*features, nn_yaw, nn_pitch] while the AI signal is present, else the 7D features."""
+        if self.neural is None:
+            return self.features
+        return np.concatenate([self.features, np.asarray(self.neural, dtype=np.float64)])
 
 
 @dataclass
@@ -77,9 +84,10 @@ class CalibrationSummary:
 
     num_targets: int
     total_samples: int
-    cv_rmse_norm: float
+    cv_rmse_norm: float  # iris-only model
     best_alpha: float
-    quality_label: str
+    quality_label: str  # from the model used after this calibration (iris+AI when fitted)
+    fused_cv_rmse_norm: Optional[float] = None  # iris+AI model, when fitted
 
 
 def _lm_3d(landmarks: Sequence[Any], idx: int, aspect_ratio: float) -> np.ndarray:
@@ -373,7 +381,7 @@ def build_calibration_steps(mode: str = "13-point") -> list[CalibrationStep]:
     return [
         CalibrationStep(
             target_xy=pt,
-            instruction="Parlayan noktaya rahatca bakin — ust/yan noktalar icin basini hafifce cevirebilirsin. Iptal: Esc",
+            instruction="Noktaya bak. Uzak noktalarda başını hafifçe çevirebilirsin.",
             settle_seconds=0.42,
             samples_needed=28,
             is_head_step=False,
@@ -384,17 +392,247 @@ def build_calibration_steps(mode: str = "13-point") -> list[CalibrationStep]:
 
 # Noise-floor std per feature to prevent micro-jitter amplification on low-variance axes.
 _STD_FLOOR = np.array([0.025, 0.08, 0.05, 0.010, 0.018, 0.045, 0.04], dtype=np.float64)
+# ResNet yaw/pitch are radians; a ~1.7 degree floor keeps model noise from being amplified.
+_NN_STD_FLOOR = np.array([0.03, 0.03], dtype=np.float64)
+
+FUSED_FEATURE_DIM = RAW_FEATURE_DIM + 2  # + [nn_yaw, nn_pitch]
+FUSED_X_BASIS_DIM = X_BASIS_DIM + 1  # [1, iris_x, blend_x, head_yaw, nn_yaw, iris_x^2]
+FUSED_Y_BASIS_DIM = Y_BASIS_DIM + 1  # [1, iris_y, lid_y, blend_y, head_pitch, nn_pitch, iris_y^2]
+# The iris+AI model is fitted only when every target point has at least this many 9D samples.
+_MIN_FUSED_SAMPLES_PER_POINT = 4
+# Positions of head_yaw / head_pitch inside each axis group; only these are scaled by head_gain.
+_HEAD_X_POS = 2
+_HEAD_Y_POS = 3
+
+
+@dataclass(frozen=True, eq=False)
+class _FeatureLayout:
+    """Which raw feature columns feed the X and Y models."""
+
+    dim: int
+    x_idx: tuple[int, ...]
+    y_idx: tuple[int, ...]
+    std_floor: np.ndarray
+
+    @property
+    def x_basis_dim(self) -> int:
+        return len(self.x_idx) + 2
+
+    @property
+    def y_basis_dim(self) -> int:
+        return len(self.y_idx) + 2
+
+
+IRIS_LAYOUT = _FeatureLayout(RAW_FEATURE_DIM, (0, 1, 2), (3, 4, 5, 6), _STD_FLOOR)
+FUSED_LAYOUT = _FeatureLayout(
+    FUSED_FEATURE_DIM, (0, 1, 2, 7), (3, 4, 5, 6, 8), np.concatenate([_STD_FLOOR, _NN_STD_FLOOR])
+)
+
+
+@dataclass
+class _RidgeModel:
+    """One fitted decoupled X/Y ridge model over a feature layout."""
+
+    layout: _FeatureLayout
+    mean: np.ndarray
+    std: np.ndarray
+    weights_x: np.ndarray
+    weights_y: np.ndarray
+    cv_rmse: float
+    best_alpha: float
+    n_samples: int = 0
+    bias_offset: tuple[float, float] = (0.0, 0.0)
+
+    def predict_raw(self, features: np.ndarray, head_gain: float = 1.0) -> tuple[float, float]:
+        z = (np.asarray(features[: self.layout.dim], dtype=np.float64) - self.mean) / self.std
+        gain = max(0.0, min(1.8, float(head_gain)))
+        z_x = z[list(self.layout.x_idx)]
+        z_y = z[list(self.layout.y_idx)]
+        z_x[_HEAD_X_POS] *= gain
+        z_y[_HEAD_Y_POS] *= gain
+        z_x = np.clip(z_x, -3.5, 3.5)
+        z_y = np.clip(z_y, -3.5, 3.5)
+        px = float(_expand_x_basis(z_x) @ self.weights_x)
+        py = float(_expand_y_basis(z_y) @ self.weights_y)
+        return px, py
+
+    def predict(self, features: np.ndarray, head_gain: float = 1.0) -> tuple[float, float]:
+        rx, ry = self.predict_raw(features, head_gain=head_gain)
+        return (
+            float(np.clip(rx + self.bias_offset[0], 0.0, 1.0)),
+            float(np.clip(ry + self.bias_offset[1], 0.0, 1.0)),
+        )
+
+
+def _quality_label(cv_rmse: float) -> str:
+    if cv_rmse <= 0.085:
+        return "Yuksek Hassasiyet"
+    if cv_rmse <= 0.145:
+        return "Iyi"
+    return "Orta (Tekrar kalibre edilebilir)"
+
+
+def _fit_model(
+    layout: _FeatureLayout,
+    groups: Sequence[tuple[tuple[float, float], np.ndarray]],
+) -> _RidgeModel:
+    """Fit independent X and Y ridge models via Leave-One-Point-Out CV."""
+    x_idx = list(layout.x_idx)
+    y_idx = list(layout.y_idx)
+    per_point_f: list[np.ndarray] = []
+    per_point_t: list[np.ndarray] = []
+    point_means_f: list[np.ndarray] = []
+    point_means_t: list[np.ndarray] = []
+
+    for target_xy, samples in groups:
+        arr = _trim_outliers(samples[:, : layout.dim])
+        t_arr = np.tile(np.array(target_xy, dtype=np.float64), (len(arr), 1))
+        per_point_f.append(arr)
+        per_point_t.append(t_arr)
+        point_means_f.append(np.mean(arr, axis=0))
+        point_means_t.append(np.array(target_xy, dtype=np.float64))
+
+    all_f = np.vstack(per_point_f)
+    all_t = np.vstack(per_point_t)
+    mean = np.mean(all_f, axis=0)
+    std = np.maximum(np.std(all_f, axis=0), layout.std_floor)
+
+    # Strong regularization grid (>= 0.35) prevents tiny head movements from exploding.
+    alphas = (0.35, 0.8, 1.8, 4.0, 9.0, 20.0)
+    n_points = len(per_point_f)
+
+    # Precompute folds for X and Y separately.
+    folds_x: list[tuple[np.ndarray, np.ndarray, np.ndarray, float]] = []
+    folds_y: list[tuple[np.ndarray, np.ndarray, np.ndarray, float]] = []
+    for hold_idx in range(n_points):
+        tr_f = np.vstack([per_point_f[i] for i in range(n_points) if i != hold_idx])
+        tr_t = np.vstack([per_point_t[i] for i in range(n_points) if i != hold_idx])
+        f_mean = np.mean(tr_f, axis=0)
+        f_std = np.maximum(np.std(tr_f, axis=0), layout.std_floor)
+        z_tr = (tr_f - f_mean) / f_std
+        z_val = (point_means_f[hold_idx] - f_mean) / f_std
+
+        folds_x.append(
+            (_expand_x_basis(z_tr[:, x_idx]), tr_t[:, 0], _expand_x_basis(z_val[x_idx]), float(point_means_t[hold_idx][0]))
+        )
+        folds_y.append(
+            (_expand_y_basis(z_tr[:, y_idx]), tr_t[:, 1], _expand_y_basis(z_val[y_idx]), float(point_means_t[hold_idx][1]))
+        )
+
+    def best_alpha_for(folds: list[tuple[np.ndarray, np.ndarray, np.ndarray, float]]) -> tuple[float, float]:
+        best_alpha, best_mse = 1.8, float("inf")
+        for alpha in alphas:
+            errs = []
+            for d_tr, y_tr, d_val, y_val in folds:
+                scale = len(d_tr) / max(n_points, 1)
+                w = _solve_ridge_1d(d_tr, y_tr, alpha * scale)
+                diff = float(d_val @ w) - y_val
+                errs.append(diff * diff)
+            mse = float(np.mean(errs))
+            if mse < best_mse:
+                best_mse = mse
+                best_alpha = alpha
+        return best_alpha, best_mse
+
+    best_alpha_x, best_mse_x = best_alpha_for(folds_x)
+    best_alpha_y, best_mse_y = best_alpha_for(folds_y)
+
+    z_all = (all_f - mean) / std
+    scale_all = len(all_f) / max(n_points, 1)
+    wx = _solve_ridge_1d(_expand_x_basis(z_all[:, x_idx]), all_t[:, 0], best_alpha_x * scale_all)
+    wy = _solve_ridge_1d(_expand_y_basis(z_all[:, y_idx]), all_t[:, 1], best_alpha_y * scale_all)
+
+    return _RidgeModel(
+        layout=layout,
+        mean=mean,
+        std=std,
+        weights_x=wx,
+        weights_y=wy,
+        cv_rmse=math.sqrt(best_mse_x + best_mse_y),
+        best_alpha=float(0.5 * (best_alpha_x + best_alpha_y)),
+        n_samples=int(len(all_f)),
+    )
+
+
+CALIBRATION_FILE_VERSION = 7
+
+
+def _model_to_json(model: _RidgeModel) -> dict[str, Any]:
+    return {
+        "mean": model.mean.tolist(),
+        "std": model.std.tolist(),
+        "weights_x": model.weights_x.tolist(),
+        "weights_y": model.weights_y.tolist(),
+        "bias_offset": [model.bias_offset[0], model.bias_offset[1]],
+        "cv_rmse": model.cv_rmse,
+        "best_alpha": model.best_alpha,
+    }
+
+
+def _model_from_json(
+    layout: _FeatureLayout,
+    raw: Any,
+    default_cv_rmse: float = 0.0,
+) -> Optional[_RidgeModel]:
+    """Parse one model; None when it is missing or its shapes do not match the layout."""
+    if not isinstance(raw, dict):
+        return None
+    try:
+        mean = np.asarray(raw["mean"], dtype=np.float64)
+        std = np.asarray(raw["std"], dtype=np.float64)
+        wx = np.asarray(raw["weights_x"], dtype=np.float64)
+        wy = np.asarray(raw["weights_y"], dtype=np.float64)
+        bo = raw.get("bias_offset", [0.0, 0.0])
+        bias = (float(bo[0]), float(bo[1]))
+        cv_rmse = float(raw.get("cv_rmse", default_cv_rmse))
+        best_alpha = float(raw.get("best_alpha", 1.8))
+    except (KeyError, ValueError, TypeError, IndexError):
+        return None
+    if (
+        mean.shape != (layout.dim,)
+        or std.shape != (layout.dim,)
+        or wx.shape != (layout.x_basis_dim,)
+        or wy.shape != (layout.y_basis_dim,)
+        or not np.all(np.isfinite(std))
+        or np.any(std <= 0.0)
+    ):
+        return None
+    return _RidgeModel(
+        layout=layout,
+        mean=mean,
+        std=std,
+        weights_x=wx,
+        weights_y=wy,
+        cv_rmse=cv_rmse,
+        best_alpha=best_alpha,
+        bias_offset=bias,
+    )
+
+
+def _summary_from_json(raw: Any) -> Optional[CalibrationSummary]:
+    if not isinstance(raw, dict):
+        return None
+    fused_rmse = raw.get("fused_cv_rmse_norm")
+    return CalibrationSummary(
+        num_targets=int(raw.get("num_targets", 13)),
+        total_samples=int(raw.get("total_samples", 0)),
+        cv_rmse_norm=float(raw.get("cv_rmse_norm", 0.0)),
+        best_alpha=float(raw.get("best_alpha", 1.8)),
+        quality_label=str(raw.get("quality_label", "Kayitli")),
+        fused_cv_rmse_norm=float(fused_rmse) if fused_rmse is not None else None,
+    )
 
 
 @dataclass
 class GazeCalibrator:
-    """Strictly decoupled horizontal & vertical Ridge gaze calibrator (v6)."""
+    """Decoupled X/Y ridge calibrator: an iris-only model (7D) and, when the AI signal was
+    present during calibration, an iris+AI model (9D) fitted from the same samples.
 
-    mean: Optional[np.ndarray] = None      # shape (7,)
-    std: Optional[np.ndarray] = None       # shape (7,)
-    weights_x: Optional[np.ndarray] = None  # shape (5,)
-    weights_y: Optional[np.ndarray] = None  # shape (6,)
-    bias_offset: tuple[float, float] = (0.0, 0.0)
+    `predict` uses the iris+AI model for 9D input when it exists, otherwise the iris model.
+    """
+
+    iris: Optional[_RidgeModel] = None
+    fused: Optional[_RidgeModel] = None
     summary: Optional[CalibrationSummary] = None
     _target_groups: list[tuple[tuple[float, float], list[np.ndarray]]] = field(
         default_factory=list, repr=False
@@ -402,14 +640,11 @@ class GazeCalibrator:
 
     @property
     def is_calibrated(self) -> bool:
-        return (
-            self.mean is not None
-            and self.std is not None
-            and self.weights_x is not None
-            and self.weights_y is not None
-            and self.weights_x.shape == (X_BASIS_DIM,)
-            and self.weights_y.shape == (Y_BASIS_DIM,)
-        )
+        return self.iris is not None
+
+    @property
+    def has_fused(self) -> bool:
+        return self.fused is not None
 
     def clear_samples(self) -> None:
         self._target_groups.clear()
@@ -419,140 +654,66 @@ class GazeCalibrator:
         target_xy: tuple[float, float],
         feature_list: Sequence[np.ndarray],
     ) -> None:
-        cleaned = [np.asarray(f, dtype=np.float64) for f in feature_list if len(f) == RAW_FEATURE_DIM]
+        cleaned = [
+            np.asarray(f, dtype=np.float64)
+            for f in feature_list
+            if len(f) in (RAW_FEATURE_DIM, FUSED_FEATURE_DIM)
+        ]
         if cleaned:
             self._target_groups.append(((float(target_xy[0]), float(target_xy[1])), cleaned))
 
     def fit(self) -> CalibrationSummary:
-        """Fit completely independent X and Y models via Leave-One-Point-Out CV."""
+        """Fit the iris model from every sample, and the iris+AI model when 9D samples cover every point."""
         if len(self._target_groups) < 5:
-            raise ValueError("Kalibrasyon icin en az 5 hedef nokta gerekli.")
+            raise ValueError("Kalibrasyon için en az 5 hedef nokta gerekli.")
 
-        per_point_f: list[np.ndarray] = []
-        per_point_t: list[np.ndarray] = []
-        point_means_f: list[np.ndarray] = []
-        point_means_t: list[np.ndarray] = []
+        iris_groups = [
+            (target, np.vstack([f[:RAW_FEATURE_DIM] for f in samples]))
+            for target, samples in self._target_groups
+        ]
+        fused_groups: Optional[list[tuple[tuple[float, float], np.ndarray]]] = []
+        for target, samples in self._target_groups:
+            nine = [f for f in samples if len(f) == FUSED_FEATURE_DIM]
+            if len(nine) < _MIN_FUSED_SAMPLES_PER_POINT:
+                fused_groups = None
+                break
+            fused_groups.append((target, np.vstack(nine)))
 
-        for target_xy, raw_samples in self._target_groups:
-            arr = _trim_outliers(np.vstack(raw_samples))
-            t_arr = np.tile(np.array(target_xy, dtype=np.float64), (len(arr), 1))
-            per_point_f.append(arr)
-            per_point_t.append(t_arr)
-            point_means_f.append(np.mean(arr, axis=0))
-            point_means_t.append(np.array(target_xy, dtype=np.float64))
+        iris = _fit_model(IRIS_LAYOUT, iris_groups)
+        fused = _fit_model(FUSED_LAYOUT, fused_groups) if fused_groups else None
 
-        all_f = np.vstack(per_point_f)
-        all_t = np.vstack(per_point_t)
-        mean = np.mean(all_f, axis=0)
-        std = np.maximum(np.std(all_f, axis=0), _STD_FLOOR)
-
-        # Strong regularization grid (>= 0.35) prevents tiny head movements from exploding.
-        alphas = (0.35, 0.8, 1.8, 4.0, 9.0, 20.0)
-        n_points = len(per_point_f)
-
-        # Precompute folds for X and Y separately.
-        folds_x: list[tuple[np.ndarray, np.ndarray, np.ndarray, float]] = []
-        folds_y: list[tuple[np.ndarray, np.ndarray, np.ndarray, float]] = []
-        for hold_idx in range(n_points):
-            tr_f = np.vstack([per_point_f[i] for i in range(n_points) if i != hold_idx])
-            tr_t = np.vstack([per_point_t[i] for i in range(n_points) if i != hold_idx])
-            f_mean = np.mean(tr_f, axis=0)
-            f_std = np.maximum(np.std(tr_f, axis=0), _STD_FLOOR)
-            z_tr = (tr_f - f_mean) / f_std
-            z_val = (point_means_f[hold_idx] - f_mean) / f_std
-
-            folds_x.append(
-                (_expand_x_basis(z_tr[:, :3]), tr_t[:, 0], _expand_x_basis(z_val[:3]), float(point_means_t[hold_idx][0]))
-            )
-            folds_y.append(
-                (_expand_y_basis(z_tr[:, 3:]), tr_t[:, 1], _expand_y_basis(z_val[3:]), float(point_means_t[hold_idx][1]))
-            )
-
-        best_alpha_x, best_mse_x = 1.8, float("inf")
-        for alpha in alphas:
-            errs = []
-            for d_tr, y_tr, d_val, y_val in folds_x:
-                scale = len(d_tr) / max(n_points, 1)
-                w = _solve_ridge_1d(d_tr, y_tr, alpha * scale)
-                diff = float(d_val @ w) - y_val
-                errs.append(diff * diff)
-            mse = float(np.mean(errs))
-            if mse < best_mse_x:
-                best_mse_x = mse
-                best_alpha_x = alpha
-
-        best_alpha_y, best_mse_y = 1.8, float("inf")
-        for alpha in alphas:
-            errs = []
-            for d_tr, y_tr, d_val, y_val in folds_y:
-                scale = len(d_tr) / max(n_points, 1)
-                w = _solve_ridge_1d(d_tr, y_tr, alpha * scale)
-                diff = float(d_val @ w) - y_val
-                errs.append(diff * diff)
-            mse = float(np.mean(errs))
-            if mse < best_mse_y:
-                best_mse_y = mse
-                best_alpha_y = alpha
-
-        z_all = (all_f - mean) / std
-        scale_all = len(all_f) / max(n_points, 1)
-        wx = _solve_ridge_1d(_expand_x_basis(z_all[:, :3]), all_t[:, 0], best_alpha_x * scale_all)
-        wy = _solve_ridge_1d(_expand_y_basis(z_all[:, 3:]), all_t[:, 1], best_alpha_y * scale_all)
-
-        cv_rmse = math.sqrt(best_mse_x + best_mse_y)
-        if cv_rmse <= 0.085:
-            quality = "Yuksek Hassasiyet"
-        elif cv_rmse <= 0.145:
-            quality = "Iyi"
-        else:
-            quality = "Orta (Tekrar kalibre edilebilir)"
-
-        self.mean = mean
-        self.std = std
-        self.weights_x = wx
-        self.weights_y = wy
-        self.bias_offset = (0.0, 0.0)
+        self.iris = iris
+        self.fused = fused
+        used = fused if fused is not None else iris
         self.summary = CalibrationSummary(
-            num_targets=n_points,
-            total_samples=int(len(all_f)),
-            cv_rmse_norm=float(cv_rmse),
-            best_alpha=float(0.5 * (best_alpha_x + best_alpha_y)),
-            quality_label=quality,
+            num_targets=len(iris_groups),
+            total_samples=iris.n_samples,
+            cv_rmse_norm=float(iris.cv_rmse),
+            best_alpha=float(used.best_alpha),
+            quality_label=_quality_label(used.cv_rmse),
+            fused_cv_rmse_norm=float(fused.cv_rmse) if fused is not None else None,
         )
         return self.summary
 
+    def _model_for(self, features: np.ndarray) -> Optional[_RidgeModel]:
+        if len(features) == FUSED_FEATURE_DIM and self.fused is not None:
+            return self.fused
+        return self.iris
+
     def recenter_to_center(self, current_features: np.ndarray, head_gain: float = 1.0) -> None:
-        if not self.is_calibrated:
+        """Shift the bias of the model that `current_features` would use so it maps to center."""
+        model = self._model_for(current_features)
+        if model is None:
             return
-        rx, ry = self._predict_raw(current_features, head_gain=head_gain)
+        rx, ry = model.predict_raw(current_features, head_gain=head_gain)
         dx = float(np.clip(0.5 - rx, -0.35, 0.35))
         dy = float(np.clip(0.5 - ry, -0.35, 0.35))
-        self.bias_offset = (dx, dy)
-
-    def _predict_raw(self, features: np.ndarray, head_gain: float = 1.0) -> tuple[float, float]:
-        assert (
-            self.mean is not None
-            and self.std is not None
-            and self.weights_x is not None
-            and self.weights_y is not None
-        )
-        z = (features - self.mean) / self.std
-        gain = max(0.0, min(1.8, float(head_gain)))
-        z_x = np.array([z[0], z[1], z[2] * gain], dtype=np.float64)
-        z_y = np.array([z[3], z[4], z[5], z[6] * gain], dtype=np.float64)
-        z_x = np.clip(z_x, -3.5, 3.5)
-        z_y = np.clip(z_y, -3.5, 3.5)
-        px = float(_expand_x_basis(z_x) @ self.weights_x)
-        py = float(_expand_y_basis(z_y) @ self.weights_y)
-        return px, py
+        model.bias_offset = (dx, dy)
 
     def predict(self, features: np.ndarray, head_gain: float = 1.0) -> tuple[float, float]:
-        if self.is_calibrated:
-            rx, ry = self._predict_raw(features, head_gain=head_gain)
-            return (
-                float(np.clip(rx + self.bias_offset[0], 0.0, 1.0)),
-                float(np.clip(ry + self.bias_offset[1], 0.0, 1.0)),
-            )
+        model = self._model_for(features)
+        if model is not None:
+            return model.predict(features, head_gain=head_gain)
 
         # Uncalibrated heuristic fallback.
         gain = max(0.0, min(1.8, float(head_gain)))
@@ -561,22 +722,14 @@ class GazeCalibrator:
         return float(np.clip(est_x, 0.0, 1.0)), float(np.clip(est_y, 0.0, 1.0))
 
     def save(self, path: Path = CALIBRATION_PATH) -> None:
-        if not self.is_calibrated:
+        """Write the calibration as version 7: the iris model, and the iris+AI model when fitted."""
+        if self.iris is None:
             return
-        assert (
-            self.mean is not None
-            and self.std is not None
-            and self.weights_x is not None
-            and self.weights_y is not None
-        )
         path.parent.mkdir(parents=True, exist_ok=True)
         payload: dict[str, Any] = {
-            "version": 6,
-            "mean": self.mean.tolist(),
-            "std": self.std.tolist(),
-            "weights_x": self.weights_x.tolist(),
-            "weights_y": self.weights_y.tolist(),
-            "bias_offset": [self.bias_offset[0], self.bias_offset[1]],
+            "version": CALIBRATION_FILE_VERSION,
+            "iris": _model_to_json(self.iris),
+            "fused": _model_to_json(self.fused) if self.fused is not None else None,
         }
         if self.summary is not None:
             payload["summary"] = {
@@ -585,52 +738,43 @@ class GazeCalibrator:
                 "cv_rmse_norm": self.summary.cv_rmse_norm,
                 "best_alpha": self.summary.best_alpha,
                 "quality_label": self.summary.quality_label,
+                "fused_cv_rmse_norm": self.summary.fused_cv_rmse_norm,
             }
         path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
 
     def load(self, path: Path = CALIBRATION_PATH) -> bool:
+        """Load a version 7 file, or a version 6 file as the iris model; the file is never rewritten here."""
         if not path.exists():
             return False
         try:
             raw = json.loads(path.read_text(encoding="utf-8"))
-            if int(raw.get("version", 0)) != 6:
+            if not isinstance(raw, dict):
                 return False
-            mean = np.asarray(raw["mean"], dtype=np.float64)
-            std = np.asarray(raw["std"], dtype=np.float64)
-            wx = np.asarray(raw["weights_x"], dtype=np.float64)
-            wy = np.asarray(raw["weights_y"], dtype=np.float64)
-            if (
-                mean.shape != (RAW_FEATURE_DIM,)
-                or std.shape != (RAW_FEATURE_DIM,)
-                or wx.shape != (X_BASIS_DIM,)
-                or wy.shape != (Y_BASIS_DIM,)
-            ):
+            summary = _summary_from_json(raw.get("summary"))
+            version = int(raw.get("version", 0))
+            if version == 6:
+                iris = _model_from_json(IRIS_LAYOUT, raw, summary.cv_rmse_norm if summary else 0.0)
+                fused = None
+            elif version == CALIBRATION_FILE_VERSION:
+                iris = _model_from_json(IRIS_LAYOUT, raw.get("iris"))
+                # A damaged iris+AI section only drops that model; the iris model still loads.
+                fused = _model_from_json(FUSED_LAYOUT, raw.get("fused"))
+            else:
                 return False
-            self.mean = mean
-            self.std = std
-            self.weights_x = wx
-            self.weights_y = wy
-            bo = raw.get("bias_offset", [0.0, 0.0])
-            self.bias_offset = (float(bo[0]), float(bo[1]))
-            if isinstance(raw.get("summary"), dict):
-                s = raw["summary"]
-                self.summary = CalibrationSummary(
-                    num_targets=int(s.get("num_targets", 13)),
-                    total_samples=int(s.get("total_samples", 0)),
-                    cv_rmse_norm=float(s.get("cv_rmse_norm", 0.0)),
-                    best_alpha=float(s.get("best_alpha", 1.8)),
-                    quality_label=str(s.get("quality_label", "Kayitli")),
-                )
+            if iris is None:
+                return False
+            if fused is None and summary is not None:
+                summary.fused_cv_rmse_norm = None
+            self.iris = iris
+            self.fused = fused
+            self.summary = summary
             return True
         except (OSError, KeyError, ValueError, TypeError):
             return False
 
     def reset_calibration(self, path: Path = CALIBRATION_PATH) -> None:
-        self.mean = None
-        self.std = None
-        self.weights_x = None
-        self.weights_y = None
-        self.bias_offset = (0.0, 0.0)
+        self.iris = None
+        self.fused = None
         self.summary = None
         self._target_groups.clear()
         if path.exists():

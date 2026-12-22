@@ -8,6 +8,8 @@ import sys
 from pathlib import Path
 from typing import Literal
 
+from .room import clean_name
+
 OverlayStyle = Literal["ghost", "ring", "dot", "trail"]
 CalibrationMode = Literal["9-point", "13-point", "16-point"]
 ResolutionPreset = Literal["1080p", "720p", "480p"]
@@ -21,6 +23,7 @@ DATA_DIR = PROJECT_ROOT / "data"
 MODELS_DIR = PROJECT_ROOT / "models"
 CONFIG_PATH = DATA_DIR / "config.json"
 CALIBRATION_PATH = DATA_DIR / "calibration.json"
+ROOM_PATH = DATA_DIR / "room.json"
 FACE_LANDMARKER_MODEL_PATH = MODELS_DIR / "face_landmarker.task"
 FACE_LANDMARKER_MODEL_URL = (
     "https://storage.googleapis.com/mediapipe-models/face_landmarker/"
@@ -33,24 +36,24 @@ GAZE_ONNX_MODEL_URL = (
 )
 
 RESOLUTION_PRESETS: dict[ResolutionPreset, tuple[str, int, int]] = {
-    "1080p": ("1080p Full HD (1920x1080)", 1920, 1080),
-    "720p": ("720p HD (1280x720)", 1280, 720),
-    "480p": ("480p (640x480)", 640, 480),
+    "1080p": ("1080p (1920 × 1080)", 1920, 1080),
+    "720p": ("720p (1280 × 720)", 1280, 720),
+    "480p": ("480p (640 × 480)", 640, 480),
 }
 
 COLOR_PRESETS: dict[str, tuple[str, str]] = {
     "coral": ("Mercan", "#F43F5E"),
-    "cyan": ("Camgobegi", "#22D3EE"),
+    "cyan": ("Camgöbeği", "#22D3EE"),
     "amber": ("Kehribar", "#F59E0B"),
-    "lime": ("Fistik", "#A3E635"),
+    "lime": ("Fıstık yeşili", "#A3E635"),
     "white": ("Beyaz", "#F8FAFC"),
 }
 
 STYLE_LABELS: dict[OverlayStyle, str] = {
-    "ghost": "Ghost Baloncuk",
-    "ring": "Ince Halka",
-    "dot": "Hedef Nokta",
-    "trail": "Akici Iz",
+    "ghost": "Baloncuk",
+    "ring": "Halka",
+    "dot": "Nokta",
+    "trail": "Kuyruk",
 }
 
 
@@ -73,6 +76,7 @@ class AppConfig:
     calibration_mode: CalibrationMode = "13-point"
     show_preview: bool = True
     blink_threshold: float = 0.52
+    room_name: str = ""  # shown next to the marker in a shared room
 
     def resolution_wh(self) -> tuple[int, int]:
         _, w, h = RESOLUTION_PRESETS.get(self.camera_resolution, RESOLUTION_PRESETS["1080p"])
@@ -99,6 +103,7 @@ class AppConfig:
             cfg.overlay_opacity = max(0.15, min(1.0, float(cfg.overlay_opacity)))
             cfg.smoothing = max(0.0, min(1.0, float(cfg.smoothing)))
             cfg.head_gain = max(0.0, min(1.8, float(cfg.head_gain)))
+            cfg.room_name = clean_name(cfg.room_name)
             if cfg.overlay_style not in STYLE_LABELS:
                 cfg.overlay_style = "ghost"
             if cfg.calibration_mode not in ("9-point", "13-point", "16-point"):

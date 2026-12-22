@@ -6,7 +6,7 @@ import time
 
 import numpy as np
 from PyQt6.QtCore import QPointF, QRectF, Qt, QTimer, pyqtSignal
-from PyQt6.QtGui import QColor, QFont, QKeyEvent, QPainter, QPen, QScreen
+from PyQt6.QtGui import QColor, QFont, QGuiApplication, QKeyEvent, QPainter, QPen, QScreen
 from PyQt6.QtWidgets import QWidget
 
 from ..gaze_model import (
@@ -16,6 +16,7 @@ from ..gaze_model import (
     GazeObservation,
     build_calibration_steps,
 )
+from . import theme
 
 
 class CalibrationWindow(QWidget):
@@ -25,6 +26,9 @@ class CalibrationWindow(QWidget):
     calibration_cancelled = pyqtSignal(str)
 
     TRAVEL_SECONDS = 0.32
+    # X11 placement: how often to check the window's position, and when to give up.
+    PLACEMENT_INTERVAL_MS = 100
+    PLACEMENT_MAX_CHECKS = 40
 
     def __init__(
         self,
@@ -41,7 +45,8 @@ class CalibrationWindow(QWidget):
             | Qt.WindowType.Window
         )
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
-        self.setGeometry(screen.geometry())
+        self._target_geometry = screen.geometry()
+        self.setGeometry(self._target_geometry)
         self.setCursor(Qt.CursorShape.BlankCursor)
 
         self._calibrator = calibrator
@@ -66,16 +71,70 @@ class CalibrationWindow(QWidget):
         self._timer = QTimer(self)
         self._timer.setInterval(16)
         self._timer.timeout.connect(self._on_tick)
-        self._timer.start()
+
+        self._placed = False
+        self._placement_checks = 0
+        self._stable_checks = 0
+        self._placement_timer = QTimer(self)
+        self._placement_timer.setInterval(self.PLACEMENT_INTERVAL_MS)
+        self._placement_timer.timeout.connect(self._check_placement)
 
     @property
     def _current_step(self) -> CalibrationStep:
         return self._steps[min(self._idx, len(self._steps) - 1)]
 
     def start(self) -> None:
-        self.showFullScreen()
+        if QGuiApplication.platformName() != "xcb":
+            self.showFullScreen()
+            self._begin()
+            return
+        # X11 window managers may open a new window on the active monitor and make it
+        # fullscreen there. Open it small, move it to the target, then go fullscreen.
+        self._move_onto_target()
+        self.show()
+        self._placement_timer.start()
+
+    def _begin(self) -> None:
+        self._placement_timer.stop()
+        self._placed = True
         self.raise_()
         self.activateWindow()
+        self._stage_start = time.perf_counter()
+        self._timer.start()
+
+    def _move_onto_target(self) -> None:
+        geo = self._target_geometry
+        dx, dy = geo.width() // 8, geo.height() // 8
+        self.setGeometry(geo.adjusted(dx, dy, -dx, -dy))
+        self._stable_checks = 0
+
+    def _check_placement(self) -> None:
+        """Repeat until the window has settled fullscreen on the target monitor."""
+        if not self.isVisible():
+            self._placement_timer.stop()
+            return
+        self._placement_checks += 1
+        if self._placement_checks >= self.PLACEMENT_MAX_CHECKS:
+            self.showFullScreen()
+            self._begin()
+            return
+        if self.isFullScreen():
+            if self.geometry() != self._target_geometry:
+                self.showNormal()
+                self._move_onto_target()
+                return
+            self._stable_checks += 1
+            if self._stable_checks >= 2:
+                self._begin()
+            return
+        if not self._target_geometry.contains(self.geometry()) or self._placement_checks == 2:
+            # The first move can be lost while the window manager is still mapping the window.
+            self._move_onto_target()
+            return
+        self._stable_checks += 1
+        if self._stable_checks >= 2:
+            self._stable_checks = 0
+            self.showFullScreen()
 
     def on_observation(self, obs: GazeObservation) -> None:
         """Receive live GazeObservation from tracker thread during calibration."""
@@ -87,7 +146,7 @@ class CalibrationWindow(QWidget):
         if self._phase != "collect" or obs.is_blinking:
             return
 
-        self._samples.append(obs.features.copy())
+        self._samples.append(obs.model_features().copy())
         if len(self._samples) >= self._current_step.samples_needed:
             self._commit_current_target()
 
@@ -119,7 +178,7 @@ class CalibrationWindow(QWidget):
             self.calibration_completed.emit(summary)
         except Exception as exc:
             self.close()
-            self.calibration_cancelled.emit(f"Kalibrasyon hesaplanamadi: {exc}")
+            self.calibration_cancelled.emit(f"Kalibrasyon hesaplanamadı: {exc}")
 
     def _on_tick(self) -> None:
         if self._finished:
@@ -154,13 +213,47 @@ class CalibrationWindow(QWidget):
         if event.key() == Qt.Key.Key_Escape:
             self._finished = True
             self._timer.stop()
+            self._placement_timer.stop()
             self.close()
-            self.calibration_cancelled.emit("Kalibrasyon iptal edildi.")
+            self.calibration_cancelled.emit("Kalibrasyon iptal edildi")
             return
         if event.key() == Qt.Key.Key_Space and self._phase == "collect":
             self._samples.clear()
             return
         super().keyPressEvent(event)
+
+    def _guidance(self, step: CalibrationStep) -> tuple[str, str]:
+        """Color and text of the line under the step counter."""
+        if time.perf_counter() - self._face_seen_at >= 0.7:
+            return theme.ERROR, "Yüzün görünmüyor. Kameraya dön ve ışığını kontrol et."
+        if self._last_blinking:
+            return theme.WARN, "Göz kırptın, noktaya bakmayı sürdür."
+        return theme.TEXT_MUTED, step.instruction
+
+    def _paint_guidance(self, painter: QPainter, w: float, h: float, step: CalibrationStep) -> None:
+        """Text sits in the half of the screen away from the target, so it never covers it."""
+        top = h * (0.22 if self._curr_pos[1] >= 0.45 else 0.62)
+        color, text = self._guidance(step)
+        center = Qt.AlignmentFlag.AlignCenter
+
+        font = QFont(self.font())
+        font.setPixelSize(24)
+        font.setWeight(QFont.Weight.DemiBold)
+        painter.setFont(font)
+        painter.setPen(QColor(theme.TEXT))
+        count = len(self._steps)
+        painter.drawText(QRectF(0, top, w, 36), center, f"{min(self._idx + 1, count)} / {count}")
+
+        font.setPixelSize(16)
+        font.setWeight(QFont.Weight.Normal)
+        painter.setFont(font)
+        painter.setPen(QColor(color))
+        painter.drawText(QRectF(24, top + 40, w - 48, 28), center, text)
+
+        font.setPixelSize(14)
+        painter.setFont(font)
+        painter.setPen(QColor(theme.TEXT_MUTED))
+        painter.drawText(QRectF(24, top + 76, w - 48, 24), center, "Boşluk: noktayı baştan al    Esc: iptal et")
 
     def paintEvent(self, event) -> None:  # type: ignore[override]
         painter = QPainter(self)
@@ -171,45 +264,10 @@ class CalibrationWindow(QWidget):
         step = self._current_step
         active_color = self._head_accent if step.is_head_step else self._accent
 
-        painter.fillRect(self.rect(), QColor(12, 14, 18, 234))
-
-        # Subtle reference crosshair.
-        painter.setPen(QPen(QColor(255, 255, 255, 16), 1.0))
-        painter.drawLine(int(w * 0.5), 0, int(w * 0.5), int(h))
-        painter.drawLine(0, int(h * 0.5), int(w), int(h * 0.5))
-
-        # Top guidance header.
-        title_font = QFont("Segoe UI", 13, QFont.Weight.DemiBold)
-        painter.setFont(title_font)
-        painter.setPen(QColor(241, 245, 249))
-        stage_label = "Kafa Ayari" if step.is_head_step else "Kalibrasyon"
-        header = f"{stage_label}  —  Adim {min(self._idx + 1, len(self._steps))} / {len(self._steps)}"
-        painter.drawText(
-            QRectF(0, 32, w, 30),
-            Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignVCenter,
-            header,
-        )
-
-        sub_font = QFont("Segoe UI", 11 if step.is_head_step else 10, QFont.Weight.DemiBold if step.is_head_step else QFont.Weight.Normal)
-        painter.setFont(sub_font)
-        now = time.perf_counter()
-        face_recent = (now - self._face_seen_at) < 0.7
-
-        if not face_recent:
-            painter.setPen(QColor(248, 113, 113))
-            sub_text = "Yuz algilanamiyor. Kameraya dogru oturun ve isigin yeterli oldugundan emin olun."
-        elif self._last_blinking:
-            painter.setPen(QColor(251, 191, 36))
-            sub_text = "Goz kirpma algilandi, noktaya bakmaya devam edin..."
-        else:
-            painter.setPen(QColor(253, 224, 71) if step.is_head_step else QColor(148, 163, 184))
-            sub_text = step.instruction
-
-        painter.drawText(
-            QRectF(24, 68, w - 48, 30),
-            Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignVCenter,
-            sub_text,
-        )
+        backdrop = QColor(theme.BASE)
+        backdrop.setAlpha(240)
+        painter.fillRect(self.rect(), backdrop)
+        self._paint_guidance(painter, w, h, step)
 
         # Target dot & progress ring.
         cx = self._display_pos[0] * w
