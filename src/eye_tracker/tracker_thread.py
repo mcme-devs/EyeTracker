@@ -24,6 +24,7 @@ from PyQt6.QtGui import QImage
 from .config import FACE_LANDMARKER_MODEL_PATH, FACE_LANDMARKER_MODEL_URL
 from .filters import GazeSmoother
 from .gaze_model import GazeCalibrator, GazeObservation, extract_gaze_observation
+from .image_quality import read_camera
 
 os.environ.setdefault("OPENCV_LOG_LEVEL", "ERROR")
 
@@ -119,6 +120,7 @@ class EyeTrackerThread(QThread):
 
     gaze_updated = pyqtSignal(float, float, bool, bool)  # x_norm, y_norm, face_ok, is_blinking
     observation_ready = pyqtSignal(object)  # GazeObservation
+    reading_ready = pyqtSignal(object)  # CameraReading, while set_measure_camera is on
     frame_ready = pyqtSignal(QImage)
     status_changed = pyqtSignal(str, str)  # state_code, human_message
     resolution_changed = pyqtSignal(int, int)
@@ -151,6 +153,7 @@ class EyeTrackerThread(QThread):
         self._head_gain = max(0.0, min(1.8, float(head_gain)))
         self._blink_threshold = blink_threshold
         self._show_preview = show_preview
+        self._measure_camera = False
         self._paused = False
         self._running = True
         self._restart_camera = False
@@ -257,6 +260,11 @@ class EyeTrackerThread(QThread):
         with self._lock:
             self._show_preview = bool(enabled)
 
+    def set_measure_camera(self, enabled: bool) -> None:
+        """Emit `reading_ready` with light, distance and framing of the camera image."""
+        with self._lock:
+            self._measure_camera = bool(enabled)
+
     def set_paused(self, paused: bool) -> None:
         with self._lock:
             self._paused = bool(paused)
@@ -336,6 +344,8 @@ class EyeTrackerThread(QThread):
         cap: Optional[cv2.VideoCapture] = None
         last_ts_ms = 0
         fps_frames = 0
+        frame_index = 0
+        last_fps = 0.0
         fps_start = time.perf_counter()
         consecutive_failures = 0
 
@@ -351,6 +361,7 @@ class EyeTrackerThread(QThread):
                     mirror = self._mirror_camera
                     head_gain = self._head_gain
                     show_preview = self._show_preview
+                    measure_camera = self._measure_camera
                     blink_thr = self._blink_threshold
                     need_restart = self._restart_camera
                     self._restart_camera = False
@@ -454,13 +465,19 @@ class EyeTrackerThread(QThread):
                         self._neural.reset_bbox_filter()
                     self.gaze_updated.emit(0.5, 0.5, False, False)
 
+                frame_index += 1
+                if measure_camera and frame_index % 3 == 0:
+                    found = result.face_landmarks[0] if result.face_landmarks else None
+                    self.reading_ready.emit(read_camera(frame_bgr, found, last_fps))
+
                 if show_preview:
                     self.frame_ready.emit(self._draw_preview(frame_rgb, obs))
 
                 fps_frames += 1
                 elapsed = now - fps_start
                 if elapsed >= 0.6:
-                    self.fps_updated.emit(fps_frames / elapsed)
+                    last_fps = fps_frames / elapsed
+                    self.fps_updated.emit(last_fps)
                     fps_frames = 0
                     fps_start = now
         finally:

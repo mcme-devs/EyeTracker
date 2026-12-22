@@ -134,18 +134,12 @@ def calibration_status(
     return CalibrationStatus(title, f"{name} {text(iris_px)}.", color, iris_px)
 
 
-# Time the user needs to turn the head in all four directions, on top of the frames used.
-_HEAD_TURN_SECONDS = 4.0
-
-
 def _calibration_seconds(mode: str) -> int:
-    """Usual run time of a calibration mode without repeated targets, rounded to 5 s."""
+    """Usual run time of a calibration mode without the preparation and repeated targets, rounded to 5 s."""
     steps = build_calibration_steps(mode)
     total = CalibrationWindow.INTRO_SECONDS * len({step.kind for step in steps})
     for step in steps:
         total += CalibrationWindow.TRAVEL_SECONDS + step.settle_seconds + step.samples_needed / _CAMERA_FPS
-        if step.kind == "head":
-            total += _HEAD_TURN_SECONDS
     return int(round(total / 5.0) * 5)
 
 
@@ -988,23 +982,34 @@ class MainWindow(QMainWindow):
             calibrator=self._calibrator,
             mode=self._config.calibration_mode,
             accent_color=self._config.overlay_color,
-            mirrored=self._config.mirror_camera,
             head_gain=self._config.head_gain,
         )
         self._calibration_window = cal_win
         self._tracker.observation_ready.connect(cal_win.on_observation)
+        self._tracker.frame_ready.connect(cal_win.on_frame)
+        self._tracker.reading_ready.connect(cal_win.on_reading)
+        cal_win.preparing_changed.connect(self._on_preparing_changed)
         cal_win.calibration_completed.connect(self._on_calibration_completed)
         cal_win.calibration_cancelled.connect(self._on_calibration_cancelled)
         cal_win.start()
 
+    def _on_preparing_changed(self, preparing: bool) -> None:
+        """The check before calibration shows the camera even when the panel's preview is off."""
+        self._tracker.set_measure_camera(preparing)
+        self._tracker.set_show_preview(preparing or (self._config.show_preview and self.isVisible()))
+
     def _cleanup_calibration_window(self) -> None:
         if self._calibration_window is not None:
-            try:
-                self._tracker.observation_ready.disconnect(
-                    self._calibration_window.on_observation
-                )
-            except TypeError:
-                pass
+            self._on_preparing_changed(False)
+            for signal, slot in (
+                (self._tracker.observation_ready, self._calibration_window.on_observation),
+                (self._tracker.frame_ready, self._calibration_window.on_frame),
+                (self._tracker.reading_ready, self._calibration_window.on_reading),
+            ):
+                try:
+                    signal.disconnect(slot)
+                except TypeError:
+                    pass
             self._calibration_window.deleteLater()
             self._calibration_window = None
         self._calibrating = False

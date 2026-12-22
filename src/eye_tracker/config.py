@@ -23,6 +23,8 @@ DATA_DIR = PROJECT_ROOT / "data"
 MODELS_DIR = PROJECT_ROOT / "models"
 CONFIG_PATH = DATA_DIR / "config.json"
 CALIBRATION_PATH = DATA_DIR / "calibration.json"
+# Measured angles of the last calibration, to compare models on real data. Never leaves the machine.
+CALIBRATION_SAMPLES_PATH = DATA_DIR / "calibration_samples.json"
 ROOM_PATH = DATA_DIR / "room.json"
 FACE_LANDMARKER_MODEL_PATH = MODELS_DIR / "face_landmarker.task"
 FACE_LANDMARKER_MODEL_URL = (

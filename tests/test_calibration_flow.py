@@ -1,25 +1,26 @@
-"""A synthetic user goes through the calibration window: look, head turns, repeats, check, result."""
+"""A synthetic user goes through the calibration window: preparation, targets, repeats, check, result."""
 
 from __future__ import annotations
 
+from dataclasses import replace
+import json
 import math
 from typing import Callable, Optional
 
 import numpy as np
 from PyQt6.QtCore import Qt
 from PyQt6.QtTest import QTest
-from PyQt6.QtWidgets import QApplication, QPushButton
+from PyQt6.QtWidgets import QApplication, QLabel, QPushButton
 import pytest
 
 from eye_tracker.gaze_model import (
     CHECK_TARGETS,
-    HEAD_SAMPLES_PER_DIRECTION,
-    HEAD_TARGETS,
     CheckPoint,
     GazeCalibrator,
     GazeObservation,
     build_calibration_targets,
 )
+from eye_tracker.image_quality import CameraReading
 from eye_tracker.ui import calibration_window
 from eye_tracker.ui.calibration_window import CalibrationWindow
 
@@ -55,16 +56,17 @@ class User:
     def __init__(self, win: CalibrationWindow, clock: list[float]) -> None:
         self.win, self.clock = win, clock
         self.rng = np.random.default_rng(3)
-        self.head_when_looking: tuple[float, float] = (0.05, -0.04)  # resting pose, not zero
         self.looks_at: Callable[[], tuple[float, float]] = lambda: win._curr_pos
-        self.turns = True
+        self.follows = True  # turns the head towards the target after the eyes
+        self.habit = 0.3  # usual share of the head in reaching a target
 
     def head(self) -> tuple[float, float]:
-        yaw, pitch = self.head_when_looking
-        if self.win._current_step.kind == "head" and self.turns:
-            t = self.clock[0] * 2.0
-            return yaw + 0.22 * math.cos(t), pitch + 0.16 * math.sin(t)
-        return yaw, pitch
+        share = self.habit
+        if self.follows and self.win._current_step.kind == "look":
+            share = 0.1 + 0.6 * len(self.win._samples) / self.win._current_step.samples_needed
+        x, y = self.looks_at()
+        # The resting pose is not zero: the camera is not level with the eyes.
+        return 0.05 + share * math.atan((x - 0.5) * _X), -0.04 + share * math.atan((y - 0.5) * _Y)
 
     def frame(self) -> None:
         self.clock[0] += FRAME
@@ -90,6 +92,7 @@ def make(clock: list[float], monkeypatch: pytest.MonkeyPatch):
     app = QApplication.instance() or QApplication([])
     saves: list[GazeCalibrator] = []
     monkeypatch.setattr(GazeCalibrator, "save", lambda self, path=None: saves.append(self))
+    monkeypatch.setattr(GazeCalibrator, "save_samples", lambda self, path=None: None)
     windows = []
 
     def build(calibrator: Optional[GazeCalibrator] = None, **kwargs) -> User:
@@ -134,9 +137,9 @@ def test_model_separates_eyes_from_head(make) -> None:
     user = make()
     _finish(user)
     rng = np.random.default_rng(0)
-    for head in ((-0.15, 0.0), (0.25, 0.0), (0.05, 0.08)):
+    for head in ((-0.10, -0.04), (0.20, -0.04), (0.05, 0.05)):
         features = np.mean([observe((0.5, 0.5), head, rng).features for _ in range(20)], axis=0)
-        assert user.win._draft.predict(features) == pytest.approx((0.5, 0.5), abs=0.06)
+        assert user.win._draft.predict(features) == pytest.approx((0.5, 0.5), abs=0.08)
 
 
 def test_check_uses_the_head_setting_of_the_user(make) -> None:
@@ -144,62 +147,16 @@ def test_check_uses_the_head_setting_of_the_user(make) -> None:
     errors = {}
     for gain in (0.0, 1.0):
         user = make(head_gain=gain)
-        user.run(lambda: user.win._current_step.kind == "check")
-        user.head_when_looking = (0.30, -0.04)
         _finish(user)
         errors[gain] = np.mean(user.win._draft.summary.check_errors(1.0, 1.0, fused=True))
     assert errors[0.0] > 2 * errors[1.0]
 
 
-def test_turned_head_pauses_a_look_step(make) -> None:
+def test_user_who_keeps_the_head_still_gets_a_usable_model(make) -> None:
     user = make()
-    win = user.win
-    user.run(lambda: win._idx == 2 and win._phase == "collect" and len(win._samples) > 3)
-    user.head_when_looking = (0.05 + 0.25, -0.04)
-    user.frame()
-    assert win._samples == []
-    assert "Başın döndü" in win._guidance(win._current_step)[1]
-    user.head_when_looking = (0.05, -0.04)
-    user.run(lambda: win._idx == 3, limit=3.0)
-
-
-def test_new_sitting_position_is_accepted_after_a_while(make) -> None:
-    user = make()
-    win = user.win
-    user.run(lambda: win._idx == 2 and win._phase == "collect")
-    user.head_when_looking = (0.30, -0.04)
-    user.run(lambda: win._idx == 3, limit=win.HEAD_RESETTLE_SECONDS + 3.0)
-
-
-def test_head_step_waits_for_every_direction(make) -> None:
-    user = make()
-    win = user.win
-    user.run(lambda: win._current_step.kind == "head" and win._phase == "collect")
-    first = win._idx
-    user.turns = False
-    user.run(lambda: win._idx > first or user.clock[0] - win._stage_start > win.HEAD_STEP_LIMIT - 1)
-    assert win._idx == first
-    user.turns = True
-    user.run(lambda: any(len(group) == HEAD_SAMPLES_PER_DIRECTION for group in win._head_samples), limit=5.0)
-    assert "Kalan yön" in win._guidance(win._current_step)[1]
-
-
-def test_user_who_cannot_turn_the_head_still_finishes(make) -> None:
-    user = make()
-    user.turns = False
+    user.follows, user.habit = False, 0.0
     _finish(user)
-    assert len(user.win._draft._target_groups) == len(build_calibration_targets("13-point"))
-
-
-@pytest.mark.parametrize("mirrored, direction", [(True, 0), (False, 2)])
-def test_arc_follows_the_side_the_user_turned_to(make, mirrored: bool, direction: int) -> None:
-    user = make(mirrored=mirrored)
-    win = user.win
-    user.run(lambda: win._current_step.kind == "head" and win._phase == "collect")
-    user.turns = False
-    user.head_when_looking = (0.30, -0.04)
-    user.frame()
-    assert [i for i, group in enumerate(win._head_samples) if group] == [direction]
+    assert max(user.win._draft.summary.check_errors(1.0, 1.0, fused=True)) < 0.1
 
 
 def test_target_the_user_did_not_look_at_is_measured_again(make) -> None:
@@ -212,7 +169,7 @@ def test_target_the_user_did_not_look_at_is_measured_again(make) -> None:
     assert missed in win._repeat_of.values()
     assert win._progress_text().startswith("Tekrar 1 /")
     _finish(user)
-    assert len(win._draft._target_groups) == len(build_calibration_targets("13-point")) + 4 * len(HEAD_TARGETS)
+    assert len(win._draft._target_groups) == len(build_calibration_targets("13-point"))
     assert max(win._draft.summary.check_errors(1.0, 1.0, fused=True)) < 0.08
 
 
@@ -224,8 +181,9 @@ def test_poor_result_offers_another_run_first(make) -> None:
     _finish(user)
     assert win._result_primary.text() == "Tekrar kalibre et"
     QTest.keyClick(win, Qt.Key.Key_Return)
-    assert win._phase == "intro" and win._idx == 0 and win._result is None
+    assert win._phase == "prepare" and win._idx == 0 and win._result is None
     assert not win._draft.is_calibrated
+    win._end_preparation()
     win._timer.stop()  # the test drives the clock itself
     user.looks_at = kept
     _finish(user)
@@ -248,6 +206,83 @@ def test_escape_keeps_the_previous_calibration(make, phase: str) -> None:
     assert calibrator.iris is before and user.saves == [] and len(reasons) == 1
 
 
+def _shifted(calibrator_error: float) -> GazeCalibrator:
+    """A calibration in use that is off sideways by a share of the screen width."""
+    calibrator = GazeCalibrator()
+    rng = np.random.default_rng(1)
+    for x, y in build_calibration_targets("16-point"):
+        for share in (0.1, 0.4, 0.7):
+            head = 0.05 + share * math.atan((x - 0.5) * _X), -0.04 + share * math.atan((y - 0.5) * _Y)
+            samples = [observe((x, y), head, rng).features for _ in range(10)]
+            calibrator.add_target_samples((x, y), samples)
+    calibrator.fit()
+    calibrator.iris.bias_offset = (calibrator_error, 0.0)
+    return calibrator
+
+
+def test_worse_result_recommends_keeping_the_calibration_in_use(make) -> None:
+    calibrator = _shifted(0.0)
+    user = make(calibrator)
+    kept = user.looks_at
+    # Looks beside the targets, so the new model learns a constant error.
+    user.looks_at = lambda: (kept()[0] - 0.12, kept()[1]) if user.win._current_step.kind == "look" else kept()
+    _finish(user)
+    assert user.win._result_primary.text() == "Eskisini koru"
+    before = calibrator.iris
+    user.win._result_primary.click()
+    assert calibrator.iris is before and user.saves == []
+
+
+def test_better_result_recommends_saving_and_names_the_old_error(make) -> None:
+    user = make(_shifted(0.12))
+    _finish(user)
+    assert user.win._result_primary.text() == "Kaydet"
+    texts = [w.text() for w in user.win._result.findChildren(QLabel)]
+    assert any("Şu anki kalibrasyonun aynı noktalarda" in text and "Eskisi" not in text for text in texts)
+
+
+GOOD = CameraReading(
+    fps=30.0, frame_brightness=90.0, face_brightness=140.0, background_brightness=80.0, noise=0.8, glare=0.0,
+    eye_span=0.1, edge_gap=0.2,
+)
+
+
+def test_preparation_waits_for_a_face_and_for_the_user(make) -> None:
+    user = make()
+    win = user.win
+    asked: list[bool] = []
+    win.preparing_changed.connect(asked.append)
+    win._prepare()
+    assert win.focusWidget() in (None, win)  # Space must not land on the cancel button
+    for _ in range(60):
+        win.on_reading(CameraReading(fps=30.0, frame_brightness=90.0))
+        user.frame()
+    assert win._phase == "prepare" and not win._start_btn.isEnabled()
+    QTest.keyClick(win, Qt.Key.Key_Return)
+    assert win._phase == "prepare"
+
+    for _ in range(10):
+        win.on_reading(replace(GOOD, face_brightness=30.0))
+    assert win._start_btn.isEnabled() and win._start_btn.text() == "Yine de başla"
+    for _ in range(10):
+        win.on_reading(GOOD)
+    assert win._start_btn.text() == "Başla"
+    QTest.keyClick(win, Qt.Key.Key_Return)
+    assert win._phase == "intro" and asked == [True, False]
+    assert win._preparation is None
+    _finish(user)
+
+
+def test_panel_stays_centered_when_the_window_changes_size(make) -> None:
+    win = make().win
+    win._prepare()
+    for size in ((1400, 900), (1000, 800)):
+        win.resize(*size)
+        QApplication.processEvents()
+        center = win._preparation.geometry().center()
+        assert (center.x(), center.y()) == pytest.approx((win.width() / 2, win.height() / 2), abs=2)
+
+
 def test_window_closed_from_outside_counts_as_cancelled(make) -> None:
     user = make()
     reasons: list[str] = []
@@ -263,8 +298,6 @@ def test_check_targets_are_away_from_calibration_targets(mode: str) -> None:
 
 
 def test_checks_survive_saving_and_damaged_checks_are_dropped(tmp_path) -> None:
-    import json
-
     cal = GazeCalibrator()
     rng = np.random.default_rng(1)
     for target in build_calibration_targets("9-point"):
@@ -283,3 +316,13 @@ def test_checks_survive_saving_and_damaged_checks_are_dropped(tmp_path) -> None:
     raw["summary"]["checks"] = [{"target": [0.3]}]
     path.write_text(json.dumps(raw), encoding="utf-8")
     assert loaded.load(path) and loaded.is_calibrated and loaded.summary.checks == ()
+
+
+def test_samples_file_holds_targets_and_checks(tmp_path) -> None:
+    cal = _shifted(0.0)
+    cal.add_check((0.3, 0.3), [observe((0.3, 0.3), (0.0, 0.0), np.random.default_rng(2)).features] * 5)
+    path = tmp_path / "samples.json"
+    cal.save_samples(path)
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    assert len(raw["targets"]) == 51 and len(raw["targets"][0]["features"][0]) == 7
+    assert raw["checks"][0]["target"] == [0.3, 0.3] and len(raw["checks"][0]["features"]) == 5

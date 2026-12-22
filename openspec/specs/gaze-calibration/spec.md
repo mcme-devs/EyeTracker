@@ -1,7 +1,7 @@
 # gaze-calibration Specification
 
 ## Purpose
-Kullanıcının bakışını ekran koordinatlarına eşleyen kalibrasyonu tanımlar. Kalibrasyon yalnızca iris ve iris+AI modellerini eğitir, göz ve baş hareketini ayrı ayrı öğrenir, gerçek sapmayı ölçer, uygun modeli seçer ve eski kalibrasyon dosyalarını kullanılabilir tutar.
+Kullanıcının bakışını ekran koordinatlarına eşleyen kalibrasyonu tanımlar. Kalibrasyon yalnızca iris ve iris+AI modellerini eğitir, çekim koşullarını denetler, gerçek sapmayı ölçer, uygun modeli seçer ve eski kalibrasyon dosyalarını kullanılabilir tutar.
 
 ## Requirements
 
@@ -49,27 +49,34 @@ Sistem `version: 6` kalibrasyon dosyalarını iris modeli olarak yüklemelidir (
 - **WHEN** v6 dosyası yüklüdür ve AI sinyali açıktır
 - **THEN** iris modeli kullanılır ve ana pencerede AI için yeniden kalibrasyon önerisi görünür
 
-### Requirement: Göz ve baş hareketinin ayrı öğrenilmesi
-Izgara noktalarında sistem kullanıcıdan başını sabit tutmasını istemeli ve baş başlangıç duruşundan ayrıldığında örnek toplamayı durdurmalıdır (SHALL). Izgaradan sonra üç sabit noktada, kullanıcı noktaya bakarken başını dört yöne çevirdiği örnekler toplanmalıdır (SHALL).
+### Requirement: Kalibrasyon öncesi kontrol
+Kalibrasyon başlamadan önce sistem kamera görüntüsünü, yüzün kadrajdaki yerini, mesafeyi, ışığı ve kare hızını göstermeli, sorun varsa ne yapılacağını yazmalıdır (SHALL). Uyarılar başlamayı engellememeli (MUST NOT), yüz görünmüyorsa başlatma kapalı olmalıdır (SHALL).
 
-#### Scenario: Izgara noktasında baş dönerse
-- **WHEN** kullanıcı bir ızgara noktasına bakarken başını çevirir
-- **THEN** o noktanın örnekleri silinir, ekranda uyarı görünür ve baş eski duruşuna dönünce toplama yeniden başlar
+#### Scenario: Karanlık yüz
+- **WHEN** yüz karanlıktır ya da görüntü karıncalıdır
+- **THEN** ışık satırı uyarıya döner ve kullanıcıya önüne ışık koyması söylenir
 
-#### Scenario: Oturuş değişirse
-- **WHEN** baş 3 saniye boyunca yeni bir duruşta kalır
-- **THEN** yeni duruş başlangıç duruşu sayılır ve kalibrasyon sürer
+#### Scenario: Uygun olmayan mesafe
+- **WHEN** yüz kameraya çok uzak ya da çok yakındır
+- **THEN** mesafe satırı yaklaşmayı ya da geri çekilmeyi önerir
 
-#### Scenario: Baş çevrilemezse
-- **WHEN** bir baş adımında 15 saniye içinde dört yön tamamlanmaz
-- **THEN** o ana kadar yeterli örneği olan yönler kullanılır ve sonraki adıma geçilir
+#### Scenario: Önizleme kapalıyken
+- **WHEN** kontrol panelinde önizleme kapalıdır
+- **THEN** görüntü yalnızca kontrol sırasında gösterilir, sonra önizleme yeniden kapanır
+
+### Requirement: Göz ve baş hareketinin birlikte örneklenmesi
+Izgara noktalarında sistem kullanıcıdan önce gözüyle bakmasını, sonra başını yavaşça noktaya çevirmesini istemelidir (SHALL). Baş hareketi örnek toplamayı durdurmamalıdır (MUST NOT).
+
+#### Scenario: Başını çevirmeyen kullanıcı
+- **WHEN** kullanıcı noktalara yalnızca gözleriyle bakar
+- **THEN** kalibrasyon aynı sürede tamamlanır ve model eğitilir
 
 ### Requirement: Uymayan noktaların tekrarı
 Sistem, diğer noktalardan eğitilen modele belirgin biçimde uymayan ızgara noktalarını (en çok üç tane) bir kez yeniden ölçmeli ve eski örneklerin yerine yenilerini kullanmalıdır (SHALL).
 
 #### Scenario: Başka yere bakılan nokta
 - **WHEN** kullanıcı bir ızgara noktasında başka bir yere bakmıştır
-- **THEN** o nokta baş adımlarından sonra yeniden gösterilir ve model yeni örneklerle eğitilir
+- **THEN** o nokta ızgaradan sonra yeniden gösterilir ve model yeni örneklerle eğitilir
 
 ### Requirement: Ölçülen sapma ve onay
 Eğitimden sonra sistem, eğitimde kullanılmayan beş noktada sapmayı ölçmeli ve sonucu göstermelidir (SHALL). Ekranın fiziksel boyutu biliniyorsa sapma santimetre, bilinmiyorsa piksel olarak yazılmalıdır (SHALL). Yeni kalibrasyon yalnızca kullanıcı kaydederse kullanılmalıdır (MUST).
@@ -85,3 +92,7 @@ Eğitimden sonra sistem, eğitimde kullanılmayan beş noktada sapmayı ölçmel
 #### Scenario: Yüksek sapma
 - **WHEN** ölçülen sapma "Orta" düzeydedir
 - **THEN** sonuç ekranı önce yeniden kalibre etmeyi önerir
+
+#### Scenario: Yeni kalibrasyon daha kötüyse
+- **WHEN** aynı kontrol noktalarında yeni kalibrasyonun ortalama sapması kullanılan kalibrasyonunkinden %20'den fazla yüksektir
+- **THEN** sonuç ekranı iki sapmayı da gösterir ve önce eskisini korumayı önerir

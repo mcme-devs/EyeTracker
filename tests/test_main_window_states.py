@@ -100,3 +100,16 @@ def test_text_contrast_meets_wcag_aa() -> None:
         assert theme.contrast(theme.LINE, surface) >= 3.0
     for _name, accent in COLOR_PRESETS.values():
         assert theme.contrast(theme.text_on(accent), accent) >= 4.5
+
+
+def test_check_before_calibration_uses_the_camera_even_with_the_preview_off(window: MainWindow) -> None:
+    window._preview_toggle.setChecked(False)
+    window.start_calibration()
+    tracker = window._tracker
+    assert tracker._measure_camera and tracker._show_preview
+    window._calibration_window._end_preparation()
+    assert not tracker._measure_camera and not tracker._show_preview
+
+    window._calibration_window._prepare()
+    window._calibration_window.close()  # cancelled during the check
+    assert not tracker._measure_camera and not tracker._show_preview and window._calibration_window is None
