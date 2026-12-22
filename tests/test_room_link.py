@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
 from pathlib import Path
+import threading
 import time
 from typing import Any, Callable
 
@@ -186,3 +188,85 @@ def test_full_room_refuses_more_guests(rooms: Any, monkeypatch: pytest.MonkeyPat
     late = rooms("Ada", CYAN, host.state.code)
     wait(lambda: late.isFinished())
     assert late.state.error == "Oda dolu."
+
+
+def raw_guest(host: RoomLink, network: Any, script: Callable[[Any], Any]) -> Any:
+    """Run `script(connection)` as a client that does not follow the rules."""
+
+    async def run() -> Any:
+        endpoint = await iroh.Endpoint.bind(network.options())
+        connection = await endpoint.connect(network.address(b""), room_link.ALPN)
+        try:
+            return await script(connection)
+        finally:
+            await endpoint.close()
+
+    return asyncio.run(run())
+
+
+def test_silent_connections_do_not_lock_the_room(rooms: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(room_link, "_MAX_HANDSHAKES", 2)
+    host = open_room(rooms)
+
+    async def hold() -> None:
+        endpoints = [await iroh.Endpoint.bind(host._network.options()) for _ in range(4)]
+        held = [await e.connect(host._network.address(b""), room_link.ALPN) for e in endpoints]
+        ready.set()
+        await asyncio.to_thread(release.wait, 10)
+        del held
+        for endpoint in endpoints:
+            await endpoint.close()
+
+    ready, release = threading.Event(), threading.Event()
+    holder = threading.Thread(target=lambda: asyncio.run(hold()))
+    holder.start()
+    try:
+        assert ready.wait(5)
+        started = time.monotonic()
+        join(rooms, host, "Mert")
+        assert time.monotonic() - started < 2.0  # before the silent ones time out
+    finally:
+        release.set()
+        holder.join()
+
+
+def test_change_flood_is_slowed_down(rooms: Any) -> None:
+    host = open_room(rooms)
+    states: list[Any] = []
+    host.changed.connect(states.append)
+
+    async def flood(connection: Any) -> None:
+        stream = await connection.open_bi()
+        send = stream.send()
+        await room_link._write(send, {"secret": host._identity.secret.hex(), "name": "Troll", "color": CYAN})
+        for i in range(400):
+            await room_link._write(send, {"color": LIME if i % 2 else "#F59E0B"})
+        await asyncio.sleep(1.0)
+
+    worker = threading.Thread(target=lambda: raw_guest(host, host._network, flood))
+    worker.start()
+    wait(lambda: not worker.is_alive())
+    worker.join()
+    QCoreApplication.processEvents()
+    assert 1 <= len({id(s) for s in states}) < 40
+
+
+def test_kick_never_leaves_the_old_code_on_disk(rooms: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def fail(*_args: Any, **_kwargs: Any) -> None:
+        raise OSError("disk full")
+
+    host = open_room(rooms)
+    for name in ("Ada", "Eda"):
+        join(rooms, host, name)
+    path = tmp_path / "room.json"
+    monkeypatch.setattr(room_link.RoomIdentity, "save", fail)
+    code = host.state.code
+    host.kick(host.state.peers[0].id)
+    wait(lambda: host.state.code != code)
+    assert not path.exists() and host.state.error == ""
+
+    path.write_text("{}")
+    monkeypatch.setattr(Path, "unlink", fail)
+    host.kick(host.state.peers[0].id)
+    wait(lambda: "kaydedilemedi" in host.state.error)
+    monkeypatch.undo()

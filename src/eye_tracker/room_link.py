@@ -10,7 +10,7 @@ as JSON; gaze goes as datagrams, because a late position is worth less than the 
 from __future__ import annotations
 
 import asyncio
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 import hmac
 import json
 from pathlib import Path
@@ -48,12 +48,16 @@ _END_MESSAGES = {
 
 _ONLINE_TIMEOUT = 30.0
 _CONNECT_TIMEOUT = 20.0
-_HELLO_TIMEOUT = 10.0
+_HANDSHAKE_TIMEOUT = 10.0
+_HELLO_TIMEOUT = 4.0  # once connected, a real guest says hello at once
+_WRITE_TIMEOUT = 10.0
 _RECONNECT_WINDOW = 120.0
 _PATH_INTERVAL = 2.0
 _MAX_MESSAGE = 2048
 _MAX_HANDSHAKES = 8
-_MIN_GAZE_GAP = 0.008  # a guest cannot flood the host's window with updates
+# A guest cannot flood the host with updates.
+_MIN_GAZE_GAP = 0.008
+_CHANGE_INTERVAL = 0.25
 
 
 class _RoomError(Exception):
@@ -86,6 +90,8 @@ class _Guest:
     color: str = ""
     last_sequence: int = -1
     last_gaze: float = 0.0
+    outbox: dict[str, Any] = field(default_factory=dict)  # latest values not sent yet
+    wake: asyncio.Event = field(default_factory=asyncio.Event)
 
 
 async def _write(stream: Any, message: dict[str, Any]) -> None:
@@ -146,7 +152,7 @@ class RoomLink(QThread):
         self._endpoint: Any = None
         self._tasks: set[asyncio.Task[Any]] = set()
         self._guests: dict[str, _Guest] = {}
-        self._handshakes = 0
+        self._handshakes: list[asyncio.Task[Any]] = []  # oldest first
         self._connection: Any = None
         self._control: Any = None
         self._sequence = 0
@@ -230,10 +236,11 @@ class RoomLink(QThread):
         self._state = state
         self.changed.emit(state)
 
-    def _spawn(self, coro: Coroutine[Any, Any, Any]) -> None:
+    def _spawn(self, coro: Coroutine[Any, Any, Any]) -> asyncio.Task[Any]:
         task = asyncio.ensure_future(coro)
         self._tasks.add(task)
         task.add_done_callback(self._forget)
+        return task
 
     def _forget(self, task: asyncio.Task[Any]) -> None:
         self._tasks.discard(task)
@@ -273,33 +280,42 @@ class RoomLink(QThread):
             incoming = await self._endpoint.accept_next()
             if incoming is None:
                 raise _RoomError("Oda bağlantısı kapandı.")
-            if self._handshakes >= _MAX_HANDSHAKES:
-                await incoming.refuse()
-                continue
-            self._handshakes += 1
-            self._spawn(self._serve(incoming))
+            if len(self._handshakes) >= _MAX_HANDSHAKES:
+                # Someone who connects and stays silent must not keep others out.
+                self._handshakes.pop(0).cancel()
+            self._handshakes.append(self._spawn(self._serve(incoming)))
 
     def _code(self) -> str:
         return Invite(self._endpoint.id().to_bytes(), self._identity.secret).encode()
 
-    def _save_identity(self) -> None:
-        if self._identity_path is not None:
+    def _save_identity(self) -> bool:
+        """False when an outdated identity is left on disk and would come back on the next start."""
+        if self._identity_path is None:
+            return True
+        try:
+            self._identity.save(self._identity_path)
+        except OSError:
             try:
-                self._identity.save(self._identity_path)
+                self._identity_path.unlink(missing_ok=True)  # the next start makes a new one
             except OSError:
-                pass  # the room still works; its code changes on the next start
+                return False
+        return True
 
     async def _serve(self, incoming: Any) -> None:
         """One guest, from handshake to disconnect."""
         try:
-            admitted = await asyncio.wait_for(self._admit(incoming), _HELLO_TIMEOUT)
+            admitted = await asyncio.wait_for(self._admit(incoming), _HANDSHAKE_TIMEOUT)
         finally:
-            self._handshakes -= 1
+            task = asyncio.current_task()
+            if task in self._handshakes:
+                self._handshakes.remove(task)
         if admitted is None:
             return
         peer_id, guest, recv = admitted
         try:
-            await _first_done(self._read_guest_gaze(peer_id, guest), self._read_guest_changes(guest, recv))
+            await _first_done(
+                self._read_guest_gaze(peer_id, guest), self._read_guest_changes(guest, recv), self._write_guest(guest)
+            )
         finally:
             self._close(guest.connection, CLOSED)
             if self._guests.get(peer_id) is guest:
@@ -309,9 +325,10 @@ class RoomLink(QThread):
     async def _admit(self, incoming: Any) -> Optional[tuple[str, _Guest, Any]]:
         connection = await (await incoming.accept()).connect()
         try:
-            stream = await connection.accept_bi()
-            recv = stream.recv()
-            hello = await _read(recv)
+            async with asyncio.timeout(_HELLO_TIMEOUT):
+                stream = await connection.accept_bi()
+                recv = stream.recv()
+                hello = await _read(recv)
             given = hello.get("secret")
             if not isinstance(given, str) or not hmac.compare_digest(
                 given.encode(), self._identity.secret.hex().encode()
@@ -356,9 +373,20 @@ class RoomLink(QThread):
     async def _read_guest_changes(self, guest: _Guest, recv: Any) -> None:
         while True:
             message = await _read(recv)
-            if "color" in message:
-                guest.wanted_color = clean_color(message["color"])
+            color = clean_color(message.get("color", guest.wanted_color))
+            if color != guest.wanted_color:
+                guest.wanted_color = color
                 self._refresh_guests()
+            await asyncio.sleep(_CHANGE_INTERVAL)
+
+    @staticmethod
+    async def _write_guest(guest: _Guest) -> None:
+        """The only writer to a guest. One who stops reading is dropped, not queued for."""
+        while True:
+            await guest.wake.wait()
+            guest.wake.clear()
+            message, guest.outbox = guest.outbox, {}
+            await asyncio.wait_for(_write(guest.send, message), _WRITE_TIMEOUT)
 
     def _refresh_guests(self) -> None:
         """Hand out colors again and publish the list."""
@@ -380,8 +408,10 @@ class RoomLink(QThread):
             await asyncio.sleep(_PATH_INTERVAL)
             self._publish_guests()
 
-    def _tell(self, guest: _Guest, message: dict[str, Any]) -> None:
-        self._spawn(_write(guest.send, message))
+    @staticmethod
+    def _tell(guest: _Guest, message: dict[str, Any]) -> None:
+        guest.outbox.update(message)
+        guest.wake.set()
 
     def _kick(self, peer_id: str) -> None:
         guest = self._guests.pop(peer_id, None)
@@ -390,10 +420,11 @@ class RoomLink(QThread):
         self._close(guest.connection, KICKED)
         # They still have the old code, so it must stop working. The others get the new one.
         self._identity.renew_secret()
-        self._save_identity()
+        saved = self._save_identity()
         for other in self._guests.values():
             self._tell(other, {"secret": self._identity.secret.hex()})
-        self._state = replace(self._state, code=self._code())
+        error = "" if saved else "Yeni oda kodu kaydedilemedi. Uygulamayı yeniden açarsan eski kod yine geçerli olur."
+        self._state = replace(self._state, code=self._code(), error=error)
         self._refresh_guests()
 
     # --- Guest ---

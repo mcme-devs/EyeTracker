@@ -912,6 +912,8 @@ class MainWindow(QMainWindow):
             for peer in previous.peers:
                 if peer.id not in after and self._notice is None:
                     self._show_notice(f"{peer.name} odadan ayrıldı", "users", theme.TEXT_MUTED)
+            if state.error and state.error != previous.error:
+                self._show_notice(state.error, "alert", theme.WARN, WARNING_NOTICE_MS)
         elif state.error:
             self._show_notice(state.error.partition(". ")[0].rstrip("."), "alert", theme.WARN, WARNING_NOTICE_MS)
         self._overlay.set_guests((p.id, p.name, p.color) for p in state.peers)
