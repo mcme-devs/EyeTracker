@@ -9,11 +9,11 @@ Designed for desktop monitors including below-monitor phone/webcam setups:
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 import json
 import math
 from pathlib import Path
-from typing import Any, Optional, Sequence
+from typing import Any, Literal, Optional, Sequence
 
 import numpy as np
 
@@ -69,13 +69,27 @@ class GazeObservation:
 
 @dataclass
 class CalibrationStep:
-    """Single target point in the calibration sequence."""
+    """Single target point in the calibration sequence.
+
+    look:  head still, only the eyes move to the target.
+    head:  eyes stay on the target while the head turns, so the model can tell the two apart.
+    check: measures the fitted model at a point it was not fitted on.
+    """
 
     target_xy: tuple[float, float]
     instruction: str
     settle_seconds: float = 0.42
     samples_needed: int = 30
-    is_head_step: bool = False
+    kind: Literal["look", "head", "check"] = "look"
+
+
+@dataclass(frozen=True)
+class CheckPoint:
+    """Where each model pointed while the user looked at a known target (all 0..1)."""
+
+    target: tuple[float, float]
+    iris: tuple[float, float]
+    fused: Optional[tuple[float, float]] = None
 
 
 @dataclass
@@ -88,6 +102,15 @@ class CalibrationSummary:
     best_alpha: float
     quality_label: str  # from the model used after this calibration (iris+AI when fitted)
     fused_cv_rmse_norm: Optional[float] = None  # iris+AI model, when fitted
+    checks: tuple[CheckPoint, ...] = ()  # measured after fitting; empty in older files
+
+    def check_errors(self, width: float, height: float, fused: bool) -> list[float]:
+        """Distance between target and prediction per check point, in the unit of width/height."""
+        errors = []
+        for point in self.checks:
+            got = point.fused if fused and point.fused is not None else point.iris
+            errors.append(math.hypot((got[0] - point.target[0]) * width, (got[1] - point.target[1]) * height))
+        return errors
 
 
 def _lm_3d(landmarks: Sequence[Any], idx: int, aspect_ratio: float) -> np.ndarray:
@@ -376,18 +399,34 @@ def build_calibration_targets(mode: str = "13-point") -> list[tuple[float, float
     return grid
 
 
+# Looked at after fitting. Away from every calibration target, so they show the real error.
+CHECK_TARGETS = ((0.50, 0.24), (0.82, 0.38), (0.62, 0.80), (0.20, 0.80), (0.18, 0.46))
+# Head turns are recorded at the center and near both sides, where the eyes are turned the most.
+HEAD_TARGETS = ((0.50, 0.50), (0.15, 0.50), (0.85, 0.50))
+HEAD_SAMPLES_PER_DIRECTION = 14
+
+
 def build_calibration_steps(mode: str = "13-point") -> list[CalibrationStep]:
-    """Build smooth spatial calibration steps suited for natural eye+head viewing."""
-    return [
-        CalibrationStep(
-            target_xy=pt,
-            instruction="Noktaya bak. Uzak noktalarda başını hafifçe çevirebilirsin.",
-            settle_seconds=0.42,
-            samples_needed=28,
-            is_head_step=False,
-        )
+    """Eyes only over the grid, then head turns on fixed targets, then the check points."""
+    steps = [
+        CalibrationStep(pt, "Başını sabit tut, noktaya yalnızca gözlerinle bak.", samples_needed=28)
         for pt in build_calibration_targets(mode)
     ]
+    steps += [
+        CalibrationStep(
+            pt,
+            "Gözünü noktadan ayırma, başını yavaşça her yöne çevir.",
+            settle_seconds=0.6,
+            samples_needed=4 * HEAD_SAMPLES_PER_DIRECTION,
+            kind="head",
+        )
+        for pt in HEAD_TARGETS
+    ]
+    steps += [
+        CalibrationStep(pt, "Noktaya her zamanki gibi bak, başın serbest.", samples_needed=20, kind="check")
+        for pt in CHECK_TARGETS
+    ]
+    return steps
 
 
 # Noise-floor std per feature to prevent micro-jitter amplification on low-variance axes.
@@ -442,6 +481,7 @@ class _RidgeModel:
     best_alpha: float
     n_samples: int = 0
     bias_offset: tuple[float, float] = (0.0, 0.0)
+    group_errors: tuple[float, ...] = ()  # error at each fitted target when it is left out
 
     def predict_raw(self, features: np.ndarray, head_gain: float = 1.0) -> tuple[float, float]:
         z = (np.asarray(features[: self.layout.dim], dtype=np.float64) - self.mean) / self.std
@@ -519,8 +559,11 @@ def _fit_model(
             (_expand_y_basis(z_tr[:, y_idx]), tr_t[:, 1], _expand_y_basis(z_val[y_idx]), float(point_means_t[hold_idx][1]))
         )
 
-    def best_alpha_for(folds: list[tuple[np.ndarray, np.ndarray, np.ndarray, float]]) -> tuple[float, float]:
-        best_alpha, best_mse = 1.8, float("inf")
+    def best_alpha_for(
+        folds: list[tuple[np.ndarray, np.ndarray, np.ndarray, float]],
+    ) -> tuple[float, np.ndarray]:
+        """The alpha with the lowest left-out error, and its squared error per target."""
+        best_alpha, best_mse, best_errs = 1.8, float("inf"), np.zeros(n_points)
         for alpha in alphas:
             errs = []
             for d_tr, y_tr, d_val, y_val in folds:
@@ -532,10 +575,11 @@ def _fit_model(
             if mse < best_mse:
                 best_mse = mse
                 best_alpha = alpha
-        return best_alpha, best_mse
+                best_errs = np.asarray(errs)
+        return best_alpha, best_errs
 
-    best_alpha_x, best_mse_x = best_alpha_for(folds_x)
-    best_alpha_y, best_mse_y = best_alpha_for(folds_y)
+    best_alpha_x, sq_x = best_alpha_for(folds_x)
+    best_alpha_y, sq_y = best_alpha_for(folds_y)
 
     z_all = (all_f - mean) / std
     scale_all = len(all_f) / max(n_points, 1)
@@ -548,9 +592,10 @@ def _fit_model(
         std=std,
         weights_x=wx,
         weights_y=wy,
-        cv_rmse=math.sqrt(best_mse_x + best_mse_y),
+        cv_rmse=math.sqrt(float(np.mean(sq_x) + np.mean(sq_y))),
         best_alpha=float(0.5 * (best_alpha_x + best_alpha_y)),
         n_samples=int(len(all_f)),
+        group_errors=tuple(np.sqrt(sq_x + sq_y).tolist()),
     )
 
 
@@ -620,7 +665,29 @@ def _summary_from_json(raw: Any) -> Optional[CalibrationSummary]:
         best_alpha=float(raw.get("best_alpha", 1.8)),
         quality_label=str(raw.get("quality_label", "Kayitli")),
         fused_cv_rmse_norm=float(fused_rmse) if fused_rmse is not None else None,
+        checks=_checks_from_json(raw.get("checks")),
     )
+
+
+def _checks_from_json(raw: Any) -> tuple[CheckPoint, ...]:
+    """Check points of a file; none when they are missing or damaged, the models still load."""
+
+    def pair(value: Any) -> tuple[float, float]:
+        x, y = value
+        return float(x), float(y)
+
+    try:
+        return tuple(
+            CheckPoint(pair(c["target"]), pair(c["iris"]), pair(c["fused"]) if c.get("fused") is not None else None)
+            for c in raw or ()
+        )
+    except (AttributeError, KeyError, TypeError, ValueError):
+        return ()
+
+
+# A target is measured again when its left-out error is this far above the usual one.
+_REPEAT_RATIO = 2.0
+_REPEAT_MIN_ERROR = 0.10
 
 
 @dataclass
@@ -661,6 +728,44 @@ class GazeCalibrator:
         ]
         if cleaned:
             self._target_groups.append(((float(target_xy[0]), float(target_xy[1])), cleaned))
+
+    def replace_target_samples(self, index: int, feature_list: Sequence[np.ndarray]) -> None:
+        """Swap the samples of the `index`-th added target for a new measurement of it."""
+        target, _old = self._target_groups[index]
+        self.add_target_samples(target, feature_list)
+        self._target_groups[index] = self._target_groups.pop()
+
+    def targets_to_repeat(self, first: int, limit: int = 3) -> list[int]:
+        """Which of the `first` targets do not fit the others (user looked away), worst first."""
+        model = self.fused if self.fused is not None else self.iris
+        if model is None:
+            return []
+        errors = np.asarray(model.group_errors[:first])
+        threshold = max(_REPEAT_MIN_ERROR, _REPEAT_RATIO * float(np.median(errors)))
+        return [int(i) for i in np.argsort(-errors)[:limit] if errors[i] > threshold]
+
+    def add_check(
+        self, target_xy: tuple[float, float], feature_list: Sequence[np.ndarray], head_gain: float = 1.0
+    ) -> None:
+        """Record where the fitted models point while the user looks at `target_xy`."""
+        if self.iris is None or self.summary is None:
+            raise ValueError("Kontrol noktasından önce kalibrasyon hesaplanmalı.")
+        nine = [f for f in feature_list if len(f) == FUSED_FEATURE_DIM]
+        with_ai = self.fused is not None and len(nine) >= _MIN_FUSED_SAMPLES_PER_POINT
+        point = CheckPoint(
+            target=(float(target_xy[0]), float(target_xy[1])),
+            iris=self.iris.predict(np.median([f[:RAW_FEATURE_DIM] for f in feature_list], axis=0), head_gain),
+            fused=self.fused.predict(np.median(nine, axis=0), head_gain) if with_ai else None,
+        )
+        self.summary.checks += (point,)
+        # The measured error replaces the estimate from fitting as soon as it exists.
+        used = [p.fused if p.fused is not None else p.iris for p in self.summary.checks]
+        diff = np.array(used) - np.array([p.target for p in self.summary.checks])
+        self.summary.quality_label = _quality_label(math.sqrt(float(np.mean(np.sum(diff * diff, axis=1)))))
+
+    def adopt(self, other: "GazeCalibrator") -> None:
+        """Take over the fitted models of `other`."""
+        self.iris, self.fused, self.summary = other.iris, other.fused, other.summary
 
     def fit(self) -> CalibrationSummary:
         """Fit the iris model from every sample, and the iris+AI model when 9D samples cover every point."""
@@ -739,6 +844,7 @@ class GazeCalibrator:
                 "best_alpha": self.summary.best_alpha,
                 "quality_label": self.summary.quality_label,
                 "fused_cv_rmse_norm": self.summary.fused_cv_rmse_norm,
+                "checks": [asdict(point) for point in self.summary.checks],
             }
         path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
 

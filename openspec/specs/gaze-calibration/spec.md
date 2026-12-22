@@ -1,7 +1,7 @@
 # gaze-calibration Specification
 
 ## Purpose
-Kullanıcının bakışını ekran koordinatlarına eşleyen kalibrasyonu tanımlar. Kalibrasyon yalnızca iris ve iris+AI modellerini eğitir, uygun modeli seçer ve eski kalibrasyon dosyalarını kullanılabilir tutar.
+Kullanıcının bakışını ekran koordinatlarına eşleyen kalibrasyonu tanımlar. Kalibrasyon yalnızca iris ve iris+AI modellerini eğitir, göz ve baş hareketini ayrı ayrı öğrenir, gerçek sapmayı ölçer, uygun modeli seçer ve eski kalibrasyon dosyalarını kullanılabilir tutar.
 
 ## Requirements
 
@@ -48,3 +48,40 @@ Sistem `version: 6` kalibrasyon dosyalarını iris modeli olarak yüklemelidir (
 #### Scenario: Eski dosya ve AI açık
 - **WHEN** v6 dosyası yüklüdür ve AI sinyali açıktır
 - **THEN** iris modeli kullanılır ve ana pencerede AI için yeniden kalibrasyon önerisi görünür
+
+### Requirement: Göz ve baş hareketinin ayrı öğrenilmesi
+Izgara noktalarında sistem kullanıcıdan başını sabit tutmasını istemeli ve baş başlangıç duruşundan ayrıldığında örnek toplamayı durdurmalıdır (SHALL). Izgaradan sonra üç sabit noktada, kullanıcı noktaya bakarken başını dört yöne çevirdiği örnekler toplanmalıdır (SHALL).
+
+#### Scenario: Izgara noktasında baş dönerse
+- **WHEN** kullanıcı bir ızgara noktasına bakarken başını çevirir
+- **THEN** o noktanın örnekleri silinir, ekranda uyarı görünür ve baş eski duruşuna dönünce toplama yeniden başlar
+
+#### Scenario: Oturuş değişirse
+- **WHEN** baş 3 saniye boyunca yeni bir duruşta kalır
+- **THEN** yeni duruş başlangıç duruşu sayılır ve kalibrasyon sürer
+
+#### Scenario: Baş çevrilemezse
+- **WHEN** bir baş adımında 15 saniye içinde dört yön tamamlanmaz
+- **THEN** o ana kadar yeterli örneği olan yönler kullanılır ve sonraki adıma geçilir
+
+### Requirement: Uymayan noktaların tekrarı
+Sistem, diğer noktalardan eğitilen modele belirgin biçimde uymayan ızgara noktalarını (en çok üç tane) bir kez yeniden ölçmeli ve eski örneklerin yerine yenilerini kullanmalıdır (SHALL).
+
+#### Scenario: Başka yere bakılan nokta
+- **WHEN** kullanıcı bir ızgara noktasında başka bir yere bakmıştır
+- **THEN** o nokta baş adımlarından sonra yeniden gösterilir ve model yeni örneklerle eğitilir
+
+### Requirement: Ölçülen sapma ve onay
+Eğitimden sonra sistem, eğitimde kullanılmayan beş noktada sapmayı ölçmeli ve sonucu göstermelidir (SHALL). Ekranın fiziksel boyutu biliniyorsa sapma santimetre, bilinmiyorsa piksel olarak yazılmalıdır (SHALL). Yeni kalibrasyon yalnızca kullanıcı kaydederse kullanılmalıdır (MUST).
+
+#### Scenario: Sonucu kaydetme
+- **WHEN** kullanıcı sonuç ekranında kaydetmeyi seçer
+- **THEN** yeni kalibrasyon kullanılmaya başlar ve ölçülen noktalar dosyaya yazılır
+
+#### Scenario: Vazgeçme
+- **WHEN** kullanıcı herhangi bir aşamada kalibrasyonu iptal eder
+- **THEN** önceki kalibrasyon ve dosyası değişmez
+
+#### Scenario: Yüksek sapma
+- **WHEN** ölçülen sapma "Orta" düzeydedir
+- **THEN** sonuç ekranı önce yeniden kalibre etmeyi önerir

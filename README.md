@@ -4,7 +4,7 @@ Webcam-based gaze tracker with a transparent, always-on-top, click-through scree
 
 ## Features
 - MediaPipe Face Landmarker iris + head-pose tracking, plus a ResNet34 ONNX gaze model on the GPU (DirectML on Windows, WebGPU/Vulkan on Linux); without a fast GPU it falls back to iris-only tracking
-- 9 / 13 / 16-point calibration
+- 9 / 13 / 16-point calibration that learns eye and head movement separately, repeats targets that do not fit, and measures the real error at the end
 - Overlay styles: ghost, ring, dot, trail — adjustable color, size and opacity
 - Smoothing filter and blink detection
 - Shared rooms: friends watching your stream appear on your screen as named markers
