@@ -270,3 +270,30 @@ def test_kick_never_leaves_the_old_code_on_disk(rooms: Any, tmp_path: Path, monk
     host.kick(host.state.peers[0].id)
     wait(lambda: "kaydedilemedi" in host.state.error)
     monkeypatch.undo()
+
+
+def test_cut_off_handshake_does_not_blame_the_code(rooms: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(room_link, "_HELLO_TIMEOUT", 0.2)
+    host = open_room(rooms)
+
+    async def silent(connection: Any) -> Any:
+        await connection.closed()
+        return room_link._close_code(connection)
+
+    code = raw_guest(host, host._network, silent)
+    assert code == room_link.UNFINISHED and code not in room_link._END_MESSAGES
+
+
+def test_admitted_guest_is_never_dropped_to_make_room(rooms: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    host = open_room(rooms)
+    pending: list[int] = []
+    write = room_link._write
+
+    async def spy(stream: Any, message: dict[str, Any]) -> None:
+        if "host" in message:
+            pending.append(len(host._handshakes))
+        await write(stream, message)
+
+    monkeypatch.setattr(room_link, "_write", spy)
+    join(rooms, host, "Mert")
+    assert pending == [0]

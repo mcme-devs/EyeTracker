@@ -39,6 +39,7 @@ ALPN = b"eyetracker/room/1"
 
 # Close codes: why the host ended a connection. Anything else counts as a lost connection.
 CLOSED, KICKED, DENIED, FULL = 1, 2, 3, 4
+UNFINISHED = 5  # the handshake was cut short; says nothing about the code, so trying again is fine
 _END_MESSAGES = {
     CLOSED: "Oda kapatıldı.",
     KICKED: "Yayıncı seni odadan çıkardı.",
@@ -54,7 +55,7 @@ _WRITE_TIMEOUT = 10.0
 _RECONNECT_WINDOW = 120.0
 _PATH_INTERVAL = 2.0
 _MAX_MESSAGE = 2048
-_MAX_HANDSHAKES = 8
+_MAX_HANDSHAKES = 32
 # A guest cannot flood the host with updates.
 _MIN_GAZE_GAP = 0.008
 _CHANGE_INTERVAL = 0.25
@@ -304,11 +305,10 @@ class RoomLink(QThread):
     async def _serve(self, incoming: Any) -> None:
         """One guest, from handshake to disconnect."""
         try:
-            admitted = await asyncio.wait_for(self._admit(incoming), _HANDSHAKE_TIMEOUT)
+            async with asyncio.timeout(_HANDSHAKE_TIMEOUT):  # keeps the current task, unlike wait_for on 3.11
+                admitted = await self._admit(incoming)
         finally:
-            task = asyncio.current_task()
-            if task in self._handshakes:
-                self._handshakes.remove(task)
+            self._end_handshake()
         if admitted is None:
             return
         peer_id, guest, recv = admitted
@@ -321,6 +321,12 @@ class RoomLink(QThread):
             if self._guests.get(peer_id) is guest:
                 del self._guests[peer_id]
                 self._refresh_guests()
+
+    def _end_handshake(self) -> None:
+        """From here on the current task can no longer be dropped to make room."""
+        task = asyncio.current_task()
+        if task in self._handshakes:
+            self._handshakes.remove(task)
 
     async def _admit(self, incoming: Any) -> Optional[tuple[str, _Guest, Any]]:
         connection = await (await incoming.accept()).connect()
@@ -335,6 +341,7 @@ class RoomLink(QThread):
             ):
                 self._close(connection, DENIED)
                 return None
+            self._end_handshake()
             peer_id = str(connection.remote_id())
             previous = self._guests.pop(peer_id, None)  # reconnected before the old link timed out
             if previous is not None:
@@ -353,7 +360,7 @@ class RoomLink(QThread):
             )
             return peer_id, guest, recv
         except BaseException:
-            self._close(connection, DENIED)
+            self._close(connection, UNFINISHED)
             peer_id = str(connection.remote_id())
             if peer_id in self._guests and self._guests[peer_id].connection is connection:
                 del self._guests[peer_id]
