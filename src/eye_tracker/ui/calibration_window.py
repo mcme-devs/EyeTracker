@@ -6,7 +6,7 @@ import time
 
 import numpy as np
 from PyQt6.QtCore import QPointF, QRectF, Qt, QTimer, pyqtSignal
-from PyQt6.QtGui import QColor, QFont, QKeyEvent, QPainter, QPen, QScreen
+from PyQt6.QtGui import QColor, QFont, QGuiApplication, QKeyEvent, QPainter, QPen, QScreen
 from PyQt6.QtWidgets import QWidget
 
 from ..gaze_model import (
@@ -25,6 +25,9 @@ class CalibrationWindow(QWidget):
     calibration_cancelled = pyqtSignal(str)
 
     TRAVEL_SECONDS = 0.32
+    # X11 placement: how often to check the window's position, and when to give up.
+    PLACEMENT_INTERVAL_MS = 100
+    PLACEMENT_MAX_CHECKS = 40
 
     def __init__(
         self,
@@ -41,7 +44,8 @@ class CalibrationWindow(QWidget):
             | Qt.WindowType.Window
         )
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
-        self.setGeometry(screen.geometry())
+        self._target_geometry = screen.geometry()
+        self.setGeometry(self._target_geometry)
         self.setCursor(Qt.CursorShape.BlankCursor)
 
         self._calibrator = calibrator
@@ -66,16 +70,70 @@ class CalibrationWindow(QWidget):
         self._timer = QTimer(self)
         self._timer.setInterval(16)
         self._timer.timeout.connect(self._on_tick)
-        self._timer.start()
+
+        self._placed = False
+        self._placement_checks = 0
+        self._stable_checks = 0
+        self._placement_timer = QTimer(self)
+        self._placement_timer.setInterval(self.PLACEMENT_INTERVAL_MS)
+        self._placement_timer.timeout.connect(self._check_placement)
 
     @property
     def _current_step(self) -> CalibrationStep:
         return self._steps[min(self._idx, len(self._steps) - 1)]
 
     def start(self) -> None:
-        self.showFullScreen()
+        if QGuiApplication.platformName() != "xcb":
+            self.showFullScreen()
+            self._begin()
+            return
+        # X11 window managers may open a new window on the active monitor and make it
+        # fullscreen there. Open it small, move it to the target, then go fullscreen.
+        self._move_onto_target()
+        self.show()
+        self._placement_timer.start()
+
+    def _begin(self) -> None:
+        self._placement_timer.stop()
+        self._placed = True
         self.raise_()
         self.activateWindow()
+        self._stage_start = time.perf_counter()
+        self._timer.start()
+
+    def _move_onto_target(self) -> None:
+        geo = self._target_geometry
+        dx, dy = geo.width() // 8, geo.height() // 8
+        self.setGeometry(geo.adjusted(dx, dy, -dx, -dy))
+        self._stable_checks = 0
+
+    def _check_placement(self) -> None:
+        """Repeat until the window has settled fullscreen on the target monitor."""
+        if not self.isVisible():
+            self._placement_timer.stop()
+            return
+        self._placement_checks += 1
+        if self._placement_checks >= self.PLACEMENT_MAX_CHECKS:
+            self.showFullScreen()
+            self._begin()
+            return
+        if self.isFullScreen():
+            if self.geometry() != self._target_geometry:
+                self.showNormal()
+                self._move_onto_target()
+                return
+            self._stable_checks += 1
+            if self._stable_checks >= 2:
+                self._begin()
+            return
+        if not self._target_geometry.contains(self.geometry()) or self._placement_checks == 2:
+            # The first move can be lost while the window manager is still mapping the window.
+            self._move_onto_target()
+            return
+        self._stable_checks += 1
+        if self._stable_checks >= 2:
+            self._stable_checks = 0
+            self.showFullScreen()
 
     def on_observation(self, obs: GazeObservation) -> None:
         """Receive live GazeObservation from tracker thread during calibration."""
@@ -154,6 +212,7 @@ class CalibrationWindow(QWidget):
         if event.key() == Qt.Key.Key_Escape:
             self._finished = True
             self._timer.stop()
+            self._placement_timer.stop()
             self.close()
             self.calibration_cancelled.emit("Kalibrasyon iptal edildi.")
             return
