@@ -64,7 +64,7 @@ def enumerate_cameras(max_index: int = 4) -> list[tuple[int, str]]:
         if ok and frame is not None:
             found.append((idx, f"Kamera {idx}"))
     if not found:
-        found.append((0, "Kamera 0 (Varsayilan)"))
+        found.append((0, "Kamera 0 (varsayılan)"))
     return found
 
 
@@ -163,24 +163,24 @@ class EyeTrackerThread(QThread):
         return self._neural is not None and bool(self._neural.ai_enabled)
 
     def backend_label(self) -> str:
-        """Which signal tracks the gaze and on what hardware, e.g. "Iris + AI · GPU (WebGPU)"."""
+        """Which signal tracks the gaze and on what hardware, e.g. "İris + AI · GPU (WebGPU)"."""
         neural = self._neural
         if neural is None:
-            return "Iris · CPU"
+            return "İris · CPU"
         if neural.ai_enabled:
-            return f"Iris + AI · {neural.backend_label}"
+            return f"İris + AI · {neural.backend_label}"
         if neural.disabled_reason == "slow":
-            return f"Iris · {neural.backend_label} yavas ({neural.latency_ms:.0f} ms)"
+            return f"İris · {neural.backend_label} yavaş ({neural.latency_ms:.0f} ms)"
         if neural.disabled_reason == "error":
-            return "Iris · AI hata verdi"
-        return f"Iris · {neural.backend_label}"
+            return "İris · AI hata verdi"
+        return f"İris · {neural.backend_label}"
 
     def _init_neural(self) -> None:
         """Load the ResNet34 gaze model; any failure leaves tracking iris-only."""
         self._neural = None
         if self._neural_factory is None:
             return
-        self.status_changed.emit("loading", "GPU bakis modeli hazirlaniyor...")
+        self.status_changed.emit("loading", "GPU bakış modeli hazırlanıyor")
         try:
             self._neural = self._neural_factory()
         except Exception:
@@ -204,7 +204,7 @@ class EyeTrackerThread(QThread):
         if result is None:
             if not neural.ai_enabled:
                 self.status_changed.emit(
-                    "ready", "GPU bakis modeli hata verdi; iris takibiyle devam ediliyor."
+                    "ready", "GPU modeli hata verdi, iris takibiyle sürüyor"
                 )
                 self.backend_changed.emit(self.backend_label())
                 self.ai_state_changed.emit(False)
@@ -287,7 +287,7 @@ class EyeTrackerThread(QThread):
     ) -> QImage:
         """Downscale 1080p frame to compact preview size and draw iris + 3D head-direction cues."""
         src_h, src_w = frame_rgb.shape[:2]
-        preview_w = 426
+        preview_w = 640
         preview_h = max(1, int(round(src_h * (preview_w / max(src_w, 1)))))
         if src_w > preview_w:
             preview = cv2.resize(frame_rgb, (preview_w, preview_h), interpolation=cv2.INTER_LINEAR)
@@ -322,12 +322,12 @@ class EyeTrackerThread(QThread):
         return qimg.copy()
 
     def run(self) -> None:
-        self.status_changed.emit("loading", "3B Iris modeli hazirlaniyor...")
+        self.status_changed.emit("loading", "Yüz modeli hazırlanıyor")
         try:
             lm_path = ensure_landmarker_model()
             landmarker = self._create_landmarker(lm_path)
         except Exception as exc:
-            self.status_changed.emit("error", f"Model yuklenemedi: {exc}")
+            self.status_changed.emit("error", f"Model yüklenemedi: {exc}")
             return
         self._init_neural()
         self.backend_changed.emit(self.backend_label())
@@ -362,14 +362,14 @@ class EyeTrackerThread(QThread):
                 if cap is None:
                     self.status_changed.emit(
                         "loading",
-                        f"Kamera {cam_idx} ({target_w}x{target_h}) aciliyor...",
+                        f"Kamera {cam_idx} açılıyor ({target_w} × {target_h})",
                     )
                     cap, act_w, act_h = _open_camera(cam_idx, target_w, target_h)
                     if cap is None:
                         self.resolution_changed.emit(0, 0)
                         self.status_changed.emit(
                             "error",
-                            f"Kamera {cam_idx} acilamadi. Iriun veya webcam baglantisini kontrol edin.",
+                            f"Kamera {cam_idx} açılamadı. Webcam bağlantısını ya da telefondaki kamera uygulamasını kontrol et.",
                         )
                         for _ in range(15):
                             with self._lock:
@@ -379,7 +379,7 @@ class EyeTrackerThread(QThread):
                         continue
                     consecutive_failures = 0
                     self.resolution_changed.emit(act_w, act_h)
-                    self.status_changed.emit("ready", f"Kamera {cam_idx} baglandi ({act_w}x{act_h})")
+                    self.status_changed.emit("ready", f"Kamera {cam_idx} bağlandı ({act_w} × {act_h})")
 
                 if paused:
                     time.sleep(0.05)
@@ -393,7 +393,7 @@ class EyeTrackerThread(QThread):
                         cap = None
                         self.status_changed.emit(
                             "error",
-                            "Kamera akisi kesildi. Yeniden baglaniliyor...",
+                            "Kamera akışı kesildi. Kablo ya da Wi-Fi bağlantısını kontrol et.",
                         )
                     else:
                         time.sleep(0.02)

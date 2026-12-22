@@ -16,6 +16,7 @@ from ..gaze_model import (
     GazeObservation,
     build_calibration_steps,
 )
+from . import theme
 
 
 class CalibrationWindow(QWidget):
@@ -177,7 +178,7 @@ class CalibrationWindow(QWidget):
             self.calibration_completed.emit(summary)
         except Exception as exc:
             self.close()
-            self.calibration_cancelled.emit(f"Kalibrasyon hesaplanamadi: {exc}")
+            self.calibration_cancelled.emit(f"Kalibrasyon hesaplanamadı: {exc}")
 
     def _on_tick(self) -> None:
         if self._finished:
@@ -214,12 +215,45 @@ class CalibrationWindow(QWidget):
             self._timer.stop()
             self._placement_timer.stop()
             self.close()
-            self.calibration_cancelled.emit("Kalibrasyon iptal edildi.")
+            self.calibration_cancelled.emit("Kalibrasyon iptal edildi")
             return
         if event.key() == Qt.Key.Key_Space and self._phase == "collect":
             self._samples.clear()
             return
         super().keyPressEvent(event)
+
+    def _guidance(self, step: CalibrationStep) -> tuple[str, str]:
+        """Color and text of the line under the step counter."""
+        if time.perf_counter() - self._face_seen_at >= 0.7:
+            return theme.ERROR, "Yüzün görünmüyor. Kameraya dön ve ışığını kontrol et."
+        if self._last_blinking:
+            return theme.WARN, "Göz kırptın, noktaya bakmayı sürdür."
+        return theme.TEXT_MUTED, step.instruction
+
+    def _paint_guidance(self, painter: QPainter, w: float, h: float, step: CalibrationStep) -> None:
+        """Text sits in the half of the screen away from the target, so it never covers it."""
+        top = h * (0.22 if self._curr_pos[1] >= 0.45 else 0.62)
+        color, text = self._guidance(step)
+        center = Qt.AlignmentFlag.AlignCenter
+
+        font = QFont(self.font())
+        font.setPixelSize(24)
+        font.setWeight(QFont.Weight.DemiBold)
+        painter.setFont(font)
+        painter.setPen(QColor(theme.TEXT))
+        count = len(self._steps)
+        painter.drawText(QRectF(0, top, w, 36), center, f"{min(self._idx + 1, count)} / {count}")
+
+        font.setPixelSize(16)
+        font.setWeight(QFont.Weight.Normal)
+        painter.setFont(font)
+        painter.setPen(QColor(color))
+        painter.drawText(QRectF(24, top + 40, w - 48, 28), center, text)
+
+        font.setPixelSize(14)
+        painter.setFont(font)
+        painter.setPen(QColor(theme.TEXT_MUTED))
+        painter.drawText(QRectF(24, top + 76, w - 48, 24), center, "Boşluk: noktayı baştan al    Esc: iptal et")
 
     def paintEvent(self, event) -> None:  # type: ignore[override]
         painter = QPainter(self)
@@ -230,45 +264,10 @@ class CalibrationWindow(QWidget):
         step = self._current_step
         active_color = self._head_accent if step.is_head_step else self._accent
 
-        painter.fillRect(self.rect(), QColor(12, 14, 18, 234))
-
-        # Subtle reference crosshair.
-        painter.setPen(QPen(QColor(255, 255, 255, 16), 1.0))
-        painter.drawLine(int(w * 0.5), 0, int(w * 0.5), int(h))
-        painter.drawLine(0, int(h * 0.5), int(w), int(h * 0.5))
-
-        # Top guidance header.
-        title_font = QFont("Segoe UI", 13, QFont.Weight.DemiBold)
-        painter.setFont(title_font)
-        painter.setPen(QColor(241, 245, 249))
-        stage_label = "Kafa Ayari" if step.is_head_step else "Kalibrasyon"
-        header = f"{stage_label}  —  Adim {min(self._idx + 1, len(self._steps))} / {len(self._steps)}"
-        painter.drawText(
-            QRectF(0, 32, w, 30),
-            Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignVCenter,
-            header,
-        )
-
-        sub_font = QFont("Segoe UI", 11 if step.is_head_step else 10, QFont.Weight.DemiBold if step.is_head_step else QFont.Weight.Normal)
-        painter.setFont(sub_font)
-        now = time.perf_counter()
-        face_recent = (now - self._face_seen_at) < 0.7
-
-        if not face_recent:
-            painter.setPen(QColor(248, 113, 113))
-            sub_text = "Yuz algilanamiyor. Kameraya dogru oturun ve isigin yeterli oldugundan emin olun."
-        elif self._last_blinking:
-            painter.setPen(QColor(251, 191, 36))
-            sub_text = "Goz kirpma algilandi, noktaya bakmaya devam edin..."
-        else:
-            painter.setPen(QColor(253, 224, 71) if step.is_head_step else QColor(148, 163, 184))
-            sub_text = step.instruction
-
-        painter.drawText(
-            QRectF(24, 68, w - 48, 30),
-            Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignVCenter,
-            sub_text,
-        )
+        backdrop = QColor(theme.BASE)
+        backdrop.setAlpha(240)
+        painter.fillRect(self.rect(), backdrop)
+        self._paint_guidance(painter, w, h, step)
 
         # Target dot & progress ring.
         cx = self._display_pos[0] * w

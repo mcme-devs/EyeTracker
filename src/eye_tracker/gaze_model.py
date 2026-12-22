@@ -381,7 +381,7 @@ def build_calibration_steps(mode: str = "13-point") -> list[CalibrationStep]:
     return [
         CalibrationStep(
             target_xy=pt,
-            instruction="Parlayan noktaya rahatca bakin — ust/yan noktalar icin basini hafifce cevirebilirsin. Iptal: Esc",
+            instruction="Noktaya bak. Uzak noktalarda başını hafifçe çevirebilirsin.",
             settle_seconds=0.42,
             samples_needed=28,
             is_head_step=False,
@@ -665,7 +665,7 @@ class GazeCalibrator:
     def fit(self) -> CalibrationSummary:
         """Fit the iris model from every sample, and the iris+AI model when 9D samples cover every point."""
         if len(self._target_groups) < 5:
-            raise ValueError("Kalibrasyon icin en az 5 hedef nokta gerekli.")
+            raise ValueError("Kalibrasyon için en az 5 hedef nokta gerekli.")
 
         iris_groups = [
             (target, np.vstack([f[:RAW_FEATURE_DIM] for f in samples]))

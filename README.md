@@ -52,3 +52,6 @@ Calibration files are saved as version 7. Older version 6 files still load (iris
 - [yakhyo/gaze-estimation](https://github.com/yakhyo/gaze-estimation) — ResNet34 gaze weights
 
 Model weights are subject to their respective licenses.
+
+## Icons
+UI icons are from [Lucide](https://lucide.dev) (ISC License).

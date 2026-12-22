@@ -33,24 +33,24 @@ GAZE_ONNX_MODEL_URL = (
 )
 
 RESOLUTION_PRESETS: dict[ResolutionPreset, tuple[str, int, int]] = {
-    "1080p": ("1080p Full HD (1920x1080)", 1920, 1080),
-    "720p": ("720p HD (1280x720)", 1280, 720),
-    "480p": ("480p (640x480)", 640, 480),
+    "1080p": ("1080p (1920 × 1080)", 1920, 1080),
+    "720p": ("720p (1280 × 720)", 1280, 720),
+    "480p": ("480p (640 × 480)", 640, 480),
 }
 
 COLOR_PRESETS: dict[str, tuple[str, str]] = {
     "coral": ("Mercan", "#F43F5E"),
-    "cyan": ("Camgobegi", "#22D3EE"),
+    "cyan": ("Camgöbeği", "#22D3EE"),
     "amber": ("Kehribar", "#F59E0B"),
-    "lime": ("Fistik", "#A3E635"),
+    "lime": ("Fıstık yeşili", "#A3E635"),
     "white": ("Beyaz", "#F8FAFC"),
 }
 
 STYLE_LABELS: dict[OverlayStyle, str] = {
-    "ghost": "Ghost Baloncuk",
-    "ring": "Ince Halka",
-    "dot": "Hedef Nokta",
-    "trail": "Akici Iz",
+    "ghost": "Baloncuk",
+    "ring": "Halka",
+    "dot": "Nokta",
+    "trail": "Kuyruk",
 }
 
 

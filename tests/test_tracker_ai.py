@@ -93,7 +93,7 @@ def test_ai_on_fills_neural_and_predicts_with_fused_model() -> None:
     feats = obs.model_features()
     assert feats.shape == (9,)
     assert cal.predict(feats) != pytest.approx(cal.predict(feats[:RAW_FEATURE_DIM]), abs=1e-6)
-    assert t.backend_label() == "Iris + AI · GPU (WebGPU)"
+    assert t.backend_label() == "İris + AI · GPU (WebGPU)"
     assert t.ai_enabled
 
 
@@ -112,7 +112,7 @@ def test_runtime_failure_falls_back_to_iris_and_reports_once() -> None:
     assert t._neural_signal(frame, []) is None  # does not call the model again
     assert len(est.crops) == 1
     assert len(statuses) == 1 and "iris" in statuses[0][1]
-    assert labels == ["Iris · AI hata verdi"]
+    assert labels == ["İris · AI hata verdi"]
     assert ai_states == [False]
     assert not t.ai_enabled
 
@@ -123,13 +123,13 @@ def test_ai_off_estimator_is_never_called() -> None:
     t = _thread(est)
     assert t._neural_signal(np.zeros((480, 640, 3), dtype=np.uint8), []) is None
     assert est.crops == []
-    assert t.backend_label() == "Iris · CPU"
+    assert t.backend_label() == "İris · CPU"
 
 
 def test_slow_gpu_label() -> None:
     est = _FakeEstimator(ai_enabled=False, reason="slow")
     est.latency_ms = 41.0
-    assert _thread(est).backend_label() == "Iris · GPU (WebGPU) yavas (41 ms)"
+    assert _thread(est).backend_label() == "İris · GPU (WebGPU) yavaş (41 ms)"
 
 
 def test_model_load_failure_keeps_iris_only() -> None:
@@ -139,7 +139,7 @@ def test_model_load_failure_keeps_iris_only() -> None:
     t = EyeTrackerThread(GazeCalibrator(), neural_factory=broken)
     t._init_neural()
     assert not t.ai_enabled
-    assert t.backend_label() == "Iris · CPU"
+    assert t.backend_label() == "İris · CPU"
     assert t._neural_signal(np.zeros((10, 10, 3), dtype=np.uint8), []) is None
 
 

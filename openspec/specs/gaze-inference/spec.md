@@ -43,12 +43,12 @@ Takip sırasında bakış modeli çıkarımı hata verirse sistem AI sinyalini o
 - **THEN** takip iş parçacığı durmaz, aynı kareden itibaren yalnızca iris modeli kullanılır ve arayüze AI'ın kapandığı bildirilir
 
 ### Requirement: Aktif backend'in gösterimi
-Ana pencere, takibin o an hangi sinyalle ve hangi donanımda çalıştığını göstermelidir (SHALL). Örnek: "Iris + AI · GPU (WebGPU)", "Iris + AI · GPU (DirectML)", "Iris · CPU".
+Ana pencere, takibin o an hangi sinyalle ve hangi donanımda çalıştığını göstermelidir (SHALL). Örnek: "İris + AI · GPU (WebGPU)", "İris + AI · GPU (DirectML)", "İris · CPU".
 
 #### Scenario: AI açık
 - **WHEN** AI sinyali WebGPU üzerinde açıktır
-- **THEN** durum etiketinde "Iris + AI" ve "GPU (WebGPU)" görünür
+- **THEN** durum etiketinde "İris + AI" ve "GPU (WebGPU)" görünür
 
 #### Scenario: AI kapalı
 - **WHEN** AI sinyali kapalıdır
-- **THEN** durum etiketinde "Iris" ve kapanma sebebine göre donanım (ör. "CPU") görünür
+- **THEN** durum etiketinde "İris" ve kapanma sebebine göre donanım (ör. "CPU") görünür

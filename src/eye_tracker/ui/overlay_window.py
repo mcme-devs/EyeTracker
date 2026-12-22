@@ -6,9 +6,10 @@ from collections import deque
 import math
 import sys
 import time
+from typing import Iterable
 
 from PyQt6.QtCore import QPointF, QRect, Qt, QTimer
-from PyQt6.QtGui import QColor, QPainter, QPainterPath, QPen, QRadialGradient, QScreen
+from PyQt6.QtGui import QColor, QPainter, QPen, QRadialGradient, QScreen
 from PyQt6.QtWidgets import QWidget
 
 from ..config import OverlayStyle
@@ -31,165 +32,26 @@ def overlay_window_flags(platform: str = sys.platform) -> Qt.WindowType:
     return flags
 
 
-class GazeOverlayWindow(QWidget):
-    """Renders a 60 FPS gaze indicator floating transparently over all applications."""
+class MarkerPainting:
+    """Draws the gaze marker in the configured style; shared by the overlay and the style tiles."""
 
-    def __init__(self, screen: QScreen) -> None:
-        super().__init__(None)
-        self.setWindowTitle("EyeTracker Overlay")
-        self.setWindowFlags(overlay_window_flags())
-        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
-        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
-        self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
+    _style: OverlayStyle
+    _color: QColor
+    _size: int
+    _show_trail: bool
+    _fixation_energy: float
+    _trail: Iterable[tuple[float, float]]  # normalized positions, oldest first
 
-        self._style: OverlayStyle = "ghost"
-        self._color = QColor("#22D3EE")
-        self._size = 68
-        self._opacity = 0.72
-        self._show_trail = True
-
-        self._target_x = 0.5
-        self._target_y = 0.5
-        self._render_x = 0.5
-        self._render_y = 0.5
-        self._face_detected = False
-        self._visibility_alpha = 0.0
-        self._last_gaze_time = 0.0
-        self._fixation_energy = 0.0
-        self._trail: deque[tuple[float, float]] = deque(maxlen=14)
-        self._last_dirty_rect: QRect = QRect()
-
-        self.set_screen(screen)
-
-        self._anim_timer = QTimer(self)
-        self._anim_timer.setInterval(25)  # 40 Hz smooth motion with low DWM overhead
-        self._anim_timer.timeout.connect(self._on_tick)
-        self._anim_timer.start()
-
-        self._topmost_timer = QTimer(self)
-        self._topmost_timer.setInterval(1200)
-        self._topmost_timer.timeout.connect(self._reinforce_topmost)
-        self._topmost_timer.start()
-
-    def set_screen(self, screen: QScreen) -> None:
-        geo: QRect = screen.geometry()
-        self.setGeometry(geo)
-        if self.isVisible():
-            self._apply_native_flags()
-
-    def showEvent(self, event) -> None:  # type: ignore[override]
-        super().showEvent(event)
-        self._apply_native_flags()
-
-    def _apply_native_flags(self) -> None:
-        hwnd = int(self.winId())
-        apply_click_through_topmost(hwnd)
-
-    def _reinforce_topmost(self) -> None:
-        if self.isVisible():
-            reinforce_topmost(int(self.winId()))
-
-    def configure(
+    def _paint_marker(
         self,
-        *,
-        style: OverlayStyle,
-        color_hex: str,
-        size: int,
-        opacity: float,
-        show_trail: bool,
+        painter: QPainter,
+        w: float,
+        h: float,
+        cx: float,
+        cy: float,
+        master_alpha: float,
     ) -> None:
-        self._style = style
-        self._color = QColor(color_hex)
-        self._size = max(24, min(160, int(size)))
-        self._opacity = max(0.15, min(1.0, float(opacity)))
-        self._show_trail = bool(show_trail)
-        if not self._show_trail and self._style != "trail":
-            self._trail.clear()
-        self.update()
-
-    def update_gaze(
-        self,
-        x_norm: float,
-        y_norm: float,
-        face_detected: bool,
-        is_blinking: bool,
-    ) -> None:
-        self._face_detected = face_detected
-        if face_detected:
-            self._target_x = max(0.0, min(1.0, x_norm))
-            self._target_y = max(0.0, min(1.0, y_norm))
-            self._last_gaze_time = time.perf_counter()
-
-    def _on_tick(self) -> None:
-        if not self.isVisible():
-            return
-
-        now = time.perf_counter()
-        active = self._face_detected and (now - self._last_gaze_time) < 0.8
-
-        # Smooth fade-in / fade-out when user enters or leaves camera frame.
-        fade_target = 1.0 if active else 0.0
-        fade_step = 0.20 if active else 0.12
-        self._visibility_alpha += (fade_target - self._visibility_alpha) * fade_step
-        if self._visibility_alpha < 0.01 and not active:
-            if self._visibility_alpha > 0.0 or self._trail:
-                self._visibility_alpha = 0.0
-                self._trail.clear()
-                self._request_dirty_update()
-            return
-
-        # Smooth sub-frame interpolation over camera updates.
-        dx = self._target_x - self._render_x
-        dy = self._target_y - self._render_y
-        dist = math.hypot(dx, dy)
-        lerp = 0.56 if dist > 0.08 else 0.36
-        self._render_x += dx * lerp
-        self._render_y += dy * lerp
-
-        # Fixation energy gently pulses radius when staring steadily at one spot.
-        if dist < 0.015:
-            self._fixation_energy = min(1.0, self._fixation_energy + 0.04)
-        else:
-            self._fixation_energy = max(0.0, self._fixation_energy - 0.10)
-
-        if self._show_trail or self._style == "trail":
-            self._trail.append((self._render_x, self._render_y))
-
-        self._request_dirty_update()
-
-    def _request_dirty_update(self) -> None:
-        """Repaint only the bounding box of the previous + current bubble/trail to cut DWM load."""
-        w = self.width()
-        h = self.height()
-        pad = int(self._size * 0.95) + 18
-        pts = list(self._trail)
-        pts.append((self._render_x, self._render_y))
-        xs = [int(p[0] * w) for p in pts]
-        ys = [int(p[1] * h) for p in pts]
-        curr_rect = QRect(
-            max(0, min(xs) - pad),
-            max(0, min(ys) - pad),
-            min(w, max(xs) + pad) - max(0, min(xs) - pad),
-            min(h, max(ys) + pad) - max(0, min(ys) - pad),
-        )
-        union_rect = curr_rect.united(self._last_dirty_rect) if not self._last_dirty_rect.isNull() else curr_rect
-        self._last_dirty_rect = curr_rect
-        self.update(union_rect)
-
-    def paintEvent(self, event) -> None:  # type: ignore[override]
-        if self._visibility_alpha <= 0.01:
-            return
-
-        painter = QPainter(self)
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-
-        w = float(self.width())
-        h = float(self.height())
-        cx = self._render_x * w
-        cy = self._render_y * h
         base_r = self._size * 0.5
-        master_alpha = self._opacity * self._visibility_alpha
-
         if self._style == "trail":
             self._paint_comet_trail(painter, w, h, base_r, master_alpha)
             self._paint_soft_head(painter, cx, cy, base_r * 0.58, master_alpha)
@@ -205,8 +67,6 @@ class GazeOverlayWindow(QWidget):
             if self._show_trail:
                 self._paint_subtle_trail(painter, w, h, base_r * 0.55, master_alpha * 0.35)
             self._paint_target_dot(painter, cx, cy, base_r, master_alpha)
-
-        painter.end()
 
     def _paint_subtle_trail(
         self,
@@ -370,3 +230,165 @@ class GazeOverlayWindow(QWidget):
         core.setAlphaF(max(0.0, min(1.0, alpha)))
         painter.setBrush(core)
         painter.drawEllipse(QPointF(cx, cy), inner_r, inner_r)
+
+
+class GazeOverlayWindow(MarkerPainting, QWidget):
+    """Renders a 60 FPS gaze indicator floating transparently over all applications."""
+
+    def __init__(self, screen: QScreen) -> None:
+        super().__init__(None)
+        self.setWindowTitle("EyeTracker Overlay")
+        self.setWindowFlags(overlay_window_flags())
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
+
+        self._style: OverlayStyle = "ghost"
+        self._color = QColor("#22D3EE")
+        self._size = 68
+        self._opacity = 0.72
+        self._show_trail = True
+
+        self._target_x = 0.5
+        self._target_y = 0.5
+        self._render_x = 0.5
+        self._render_y = 0.5
+        self._face_detected = False
+        self._visibility_alpha = 0.0
+        self._last_gaze_time = 0.0
+        self._fixation_energy = 0.0
+        self._trail: deque[tuple[float, float]] = deque(maxlen=14)
+        self._last_dirty_rect: QRect = QRect()
+
+        self.set_screen(screen)
+
+        self._anim_timer = QTimer(self)
+        self._anim_timer.setInterval(25)  # 40 Hz smooth motion with low DWM overhead
+        self._anim_timer.timeout.connect(self._on_tick)
+        self._anim_timer.start()
+
+        self._topmost_timer = QTimer(self)
+        self._topmost_timer.setInterval(1200)
+        self._topmost_timer.timeout.connect(self._reinforce_topmost)
+        self._topmost_timer.start()
+
+    def set_screen(self, screen: QScreen) -> None:
+        geo: QRect = screen.geometry()
+        self.setGeometry(geo)
+        if self.isVisible():
+            self._apply_native_flags()
+
+    def showEvent(self, event) -> None:  # type: ignore[override]
+        super().showEvent(event)
+        self._apply_native_flags()
+
+    def _apply_native_flags(self) -> None:
+        hwnd = int(self.winId())
+        apply_click_through_topmost(hwnd)
+
+    def _reinforce_topmost(self) -> None:
+        if self.isVisible():
+            reinforce_topmost(int(self.winId()))
+
+    def configure(
+        self,
+        *,
+        style: OverlayStyle,
+        color_hex: str,
+        size: int,
+        opacity: float,
+        show_trail: bool,
+    ) -> None:
+        self._style = style
+        self._color = QColor(color_hex)
+        self._size = max(24, min(160, int(size)))
+        self._opacity = max(0.15, min(1.0, float(opacity)))
+        self._show_trail = bool(show_trail)
+        if not self._show_trail and self._style != "trail":
+            self._trail.clear()
+        self.update()
+
+    def update_gaze(
+        self,
+        x_norm: float,
+        y_norm: float,
+        face_detected: bool,
+        is_blinking: bool,
+    ) -> None:
+        self._face_detected = face_detected
+        if face_detected:
+            self._target_x = max(0.0, min(1.0, x_norm))
+            self._target_y = max(0.0, min(1.0, y_norm))
+            self._last_gaze_time = time.perf_counter()
+
+    def _on_tick(self) -> None:
+        if not self.isVisible():
+            return
+
+        now = time.perf_counter()
+        active = self._face_detected and (now - self._last_gaze_time) < 0.8
+
+        # Smooth fade-in / fade-out when user enters or leaves camera frame.
+        fade_target = 1.0 if active else 0.0
+        fade_step = 0.20 if active else 0.12
+        self._visibility_alpha += (fade_target - self._visibility_alpha) * fade_step
+        if self._visibility_alpha < 0.01 and not active:
+            if self._visibility_alpha > 0.0 or self._trail:
+                self._visibility_alpha = 0.0
+                self._trail.clear()
+                self._request_dirty_update()
+            return
+
+        # Smooth sub-frame interpolation over camera updates.
+        dx = self._target_x - self._render_x
+        dy = self._target_y - self._render_y
+        dist = math.hypot(dx, dy)
+        lerp = 0.56 if dist > 0.08 else 0.36
+        self._render_x += dx * lerp
+        self._render_y += dy * lerp
+
+        # Fixation energy gently pulses radius when staring steadily at one spot.
+        if dist < 0.015:
+            self._fixation_energy = min(1.0, self._fixation_energy + 0.04)
+        else:
+            self._fixation_energy = max(0.0, self._fixation_energy - 0.10)
+
+        if self._show_trail or self._style == "trail":
+            self._trail.append((self._render_x, self._render_y))
+
+        self._request_dirty_update()
+
+    def _request_dirty_update(self) -> None:
+        """Repaint only the bounding box of the previous + current bubble/trail to cut DWM load."""
+        w = self.width()
+        h = self.height()
+        pad = int(self._size * 0.95) + 18
+        pts = list(self._trail)
+        pts.append((self._render_x, self._render_y))
+        xs = [int(p[0] * w) for p in pts]
+        ys = [int(p[1] * h) for p in pts]
+        curr_rect = QRect(
+            max(0, min(xs) - pad),
+            max(0, min(ys) - pad),
+            min(w, max(xs) + pad) - max(0, min(xs) - pad),
+            min(h, max(ys) + pad) - max(0, min(ys) - pad),
+        )
+        union_rect = curr_rect.united(self._last_dirty_rect) if not self._last_dirty_rect.isNull() else curr_rect
+        self._last_dirty_rect = curr_rect
+        self.update(union_rect)
+
+    def paintEvent(self, event) -> None:  # type: ignore[override]
+        if self._visibility_alpha <= 0.01:
+            return
+
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+
+        w = float(self.width())
+        h = float(self.height())
+        cx = self._render_x * w
+        cy = self._render_y * h
+        master_alpha = self._opacity * self._visibility_alpha
+
+        self._paint_marker(painter, w, h, cx, cy, master_alpha)
+        painter.end()

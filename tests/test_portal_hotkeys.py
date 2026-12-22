@@ -29,7 +29,7 @@ def test_missing_session_bus_reports_status_without_crashing(monkeypatch: pytest
     app.processEvents()
     mgr.unregister_all()
     assert len(statuses) == 1
-    assert "kullanilamiyor" in statuses[0]
+    assert "kullanılamıyor" in statuses[0]
 
 
 def test_declined_binding_reports_status(monkeypatch: pytest.MonkeyPatch) -> None:

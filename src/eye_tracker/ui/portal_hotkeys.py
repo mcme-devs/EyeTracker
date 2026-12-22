@@ -26,14 +26,17 @@ _SESSION_IFACE = "org.freedesktop.portal.Session"
 
 # (portal shortcut id, description shown by the desktop, preferred trigger)
 SHORTCUTS: tuple[tuple[str, str, str], ...] = (
-    ("toggle-overlay", "Overlay goster/gizle", "CTRL+SHIFT+e"),
-    ("calibrate", "Kalibrasyon baslat", "CTRL+SHIFT+c"),
-    ("pause", "Takibi duraklat/devam et", "CTRL+SHIFT+p"),
-    ("recenter", "Bakisi ortaya hizala", "CTRL+SHIFT+r"),
+    ("toggle-overlay", "İşaretçiyi göster/gizle", "CTRL+SHIFT+e"),
+    ("calibrate", "Kalibre et", "CTRL+SHIFT+c"),
+    ("pause", "Takibi duraklat/sürdür", "CTRL+SHIFT+p"),
+    ("recenter", "İşaretçiyi ortala", "CTRL+SHIFT+r"),
 )
 # Approval waits on the user answering the desktop's dialog.
 _APPROVAL_TIMEOUT_S = 300.0
 _CALL_TIMEOUT_S = 10.0
+
+
+BOUND_MESSAGE = "Kısayollar etkin."
 
 
 class PortalError(RuntimeError):
@@ -120,17 +123,17 @@ class PortalHotkeyManager(QObject):
         try:
             conn = self._connect()
         except Exception as exc:
-            self.status_changed.emit(f"Global kisayollar kullanilamiyor (D-Bus yok: {exc}).")
+            self.status_changed.emit(f"Kısayollar kullanılamıyor (D-Bus yok: {exc}). Yukarıdaki düğmeleri kullan.")
             return
         try:
             session = self._bind(conn)
             if session is None:
                 return
-            self.status_changed.emit("Global kisayollar etkin (Ctrl+Shift+E/C/P/R).")
+            self.status_changed.emit(BOUND_MESSAGE)
             self._listen(conn, session)
             self._close_session(conn, session)
         except Exception as exc:
-            self.status_changed.emit(f"Global kisayollar kullanilamiyor: {exc}")
+            self.status_changed.emit(f"Kısayollar kullanılamıyor: {exc}")
         finally:
             try:
                 conn.close()
@@ -162,7 +165,7 @@ class PortalHotkeyManager(QObject):
             _CALL_TIMEOUT_S,
         )
         if code != 0 or "session_handle" not in results:
-            raise PortalError("oturum acilamadi")
+            raise PortalError("oturum açılamadı")
         session = str(results["session_handle"][1])
 
         shortcuts = [
@@ -179,7 +182,7 @@ class PortalHotkeyManager(QObject):
         )
         if code != 0:
             self.status_changed.emit(
-                "Global kisayollar reddedildi; ana penceredeki dugmeleri kullanin."
+                "Kısayollar reddedildi. Yukarıdaki düğmeleri kullan."
             )
             self._close_session(conn, session)
             return None

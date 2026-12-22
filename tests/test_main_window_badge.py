@@ -1,4 +1,4 @@
-"""Calibration badge text for AI on/off and iris-only calibrations."""
+"""Calibration status text for AI on/off and iris-only calibrations."""
 
 from __future__ import annotations
 
@@ -8,7 +8,8 @@ import shutil
 import numpy as np
 
 from eye_tracker.gaze_model import GazeCalibrator, build_calibration_targets
-from eye_tracker.ui.main_window import calibration_badge
+from eye_tracker.ui import theme
+from eye_tracker.ui.main_window import calibration_status
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures"
 DIAG = 2203.0  # 1920x1080
@@ -45,32 +46,35 @@ def _v6(tmp_path: Path) -> GazeCalibrator:
 
 
 def test_ai_on_with_fused_model_shows_both_errors() -> None:
-    text, color = calibration_badge(_fused(), ai_enabled=True, screen_diag_px=DIAG)
-    assert "AI ~" in text and "Iris ~" in text
-    assert "yeniden kalibre" not in text
-    assert color == "#34D399"
+    status = calibration_status(_fused(), ai_enabled=True, screen_diag_px=DIAG)
+    assert "Ortalama sapma" in status.detail and "iris ile" in status.detail
+    assert "yeniden kalibre" not in status.detail
+    assert status.title == "Yüksek doğruluk" and status.color == theme.OK
+    assert f"sapma {status.error_px} px" in status.detail
 
 
 def test_ai_on_with_old_v6_calibration_suggests_recalibration(tmp_path: Path) -> None:
-    text, color = calibration_badge(_v6(tmp_path), ai_enabled=True, screen_diag_px=DIAG)
-    assert "AI icin yeniden kalibre et" in text
-    assert color == "#FBBF24"
+    status = calibration_status(_v6(tmp_path), ai_enabled=True, screen_diag_px=DIAG)
+    assert "AI için yeniden kalibre et" in status.detail
+    assert status.color == theme.WARN
 
 
-def test_ai_off_with_old_v6_calibration_looks_as_before(tmp_path: Path) -> None:
-    cal = _v6(tmp_path)
-    text, color = calibration_badge(cal, ai_enabled=False, screen_diag_px=DIAG)
-    assert cal.summary is not None
-    assert text.startswith(cal.summary.quality_label)
-    assert "AI" not in text
-    assert color == "#34D399"
+def test_ai_off_with_old_v6_calibration_does_not_mention_ai(tmp_path: Path) -> None:
+    status = calibration_status(_v6(tmp_path), ai_enabled=False, screen_diag_px=DIAG)
+    assert status.title == "Yüksek doğruluk"
+    assert "AI" not in status.detail
+    assert status.color == theme.OK
 
 
 def test_ai_off_with_fused_model_reports_iris_in_use() -> None:
-    text, _ = calibration_badge(_fused(), ai_enabled=False, screen_diag_px=DIAG)
-    assert text.startswith("Iris ~") and "AI kapali" in text
+    cal = _fused()
+    status = calibration_status(cal, ai_enabled=False, screen_diag_px=DIAG)
+    assert status.detail.startswith("AI kapalı")
+    assert cal.summary is not None
+    assert status.error_px == round(cal.summary.cv_rmse_norm * DIAG * 0.7)
 
 
 def test_uncalibrated() -> None:
-    text, color = calibration_badge(GazeCalibrator(), ai_enabled=True, screen_diag_px=DIAG)
-    assert text == "Kalibre edilmedi (Tahmini mod)" and color == "#FBBF24"
+    status = calibration_status(GazeCalibrator(), ai_enabled=True, screen_diag_px=DIAG)
+    assert status.title == "Kalibre edilmedi" and status.color == theme.WARN
+    assert status.error_px is None
