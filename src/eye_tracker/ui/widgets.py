@@ -6,7 +6,7 @@ import math
 from typing import Callable, Optional
 
 from PyQt6.QtCore import QPointF, QRectF, QSize, Qt
-from PyQt6.QtGui import QColor, QImage, QPainter, QPainterPath, QPen
+from PyQt6.QtGui import QColor, QImage, QPainter, QPainterPath, QPen, QScreen
 from PyQt6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -65,6 +65,22 @@ def field(text: str, control: QWidget, *extra: QWidget) -> QVBoxLayout:
     box.addWidget(caption)
     box.addLayout(row)
     return box
+
+
+def pixels_per_cm(screen: QScreen) -> Optional[float]:
+    """From the monitor's reported size; None when it reports none or an implausible one."""
+    mm, px = screen.physicalSize(), screen.geometry()
+    if not 150.0 <= mm.width() <= 3000.0 or mm.height() <= 0.0:
+        return None
+    across, down = px.width() / mm.width(), px.height() / mm.height()
+    return 10.0 * across if abs(across / down - 1.0) <= 0.15 else None
+
+
+def format_distance(px: float, px_per_cm: Optional[float]) -> str:
+    """A length on screen in cm where the monitor's size is known, otherwise in pixels."""
+    if px_per_cm is None:
+        return f"{px:.0f} px"
+    return f"{px / px_per_cm:.1f} cm".replace(".", ",")
 
 
 class Select(QComboBox):

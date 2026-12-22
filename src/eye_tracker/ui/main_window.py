@@ -30,7 +30,21 @@ from . import icons, theme
 from .calibration_window import CalibrationWindow
 from .overlay_window import GazeOverlayWindow
 from .room_panel import RoomPanel
-from .widgets import AccuracyView, CameraView, MarkerTile, Select, SliderRow, Swatch, Switch, button, field, label, set_button_icon
+from .widgets import (
+    AccuracyView,
+    CameraView,
+    MarkerTile,
+    Select,
+    SliderRow,
+    Swatch,
+    Switch,
+    button,
+    field,
+    format_distance,
+    label,
+    pixels_per_cm,
+    set_button_icon,
+)
 
 NOTICE_MS = 3500
 WARNING_NOTICE_MS = 8000
@@ -71,13 +85,14 @@ class CalibrationStatus:
     error_px: Optional[float] = None  # average error of the model in use
 
 
-def calibration_status(calibrator: GazeCalibrator, ai_enabled: bool, screen_diag_px: float) -> CalibrationStatus:
+def calibration_status(
+    calibrator: GazeCalibrator,
+    ai_enabled: bool,
+    screen_px: tuple[float, float],
+    px_per_cm: Optional[float] = None,
+) -> CalibrationStatus:
     """What the panel says about the calibration in use; suggests recalibrating for AI when
     the AI signal is on but the calibration has no iris+AI model (e.g. an old v6 file)."""
-
-    def px(rmse: float) -> int:
-        return int(round(rmse * screen_diag_px * 0.7))
-
     if not calibrator.is_calibrated:
         return CalibrationStatus(
             "Kalibre edilmedi", "İşaretçi şimdilik tahmini bir konum gösteriyor.", theme.WARN
@@ -91,27 +106,46 @@ def calibration_status(calibrator: GazeCalibrator, ai_enabled: bool, screen_diag
             ai_hint if needs_ai else "Sapma bilgisi bu dosyada yok.",
             theme.WARN if needs_ai else theme.OK,
         )
+
+    def error_px(fused: bool) -> int:
+        """Measured at the check points; older calibrations only have the estimate from fitting."""
+        measured = s.check_errors(*screen_px, fused=fused)
+        if measured:
+            return int(round(sum(measured) / len(measured)))
+        rmse = s.fused_cv_rmse_norm if fused and s.fused_cv_rmse_norm is not None else s.cv_rmse_norm
+        return int(round(rmse * (screen_px[0] ** 2 + screen_px[1] ** 2) ** 0.5 * 0.7))
+
+    def text(px: int) -> str:
+        return format_distance(px, px_per_cm)
+
+    name = "Ölçülen sapma" if s.checks else "Ortalama sapma"
     title = _QUALITY_TEXT.get(s.quality_label, s.quality_label)
-    low = s.quality_label.startswith("Orta")
-    iris_px = px(s.cv_rmse_norm)
+    color = theme.WARN if s.quality_label.startswith("Orta") else theme.OK
+    iris_px = error_px(fused=False)
     if calibrator.has_fused and s.fused_cv_rmse_norm is not None:
-        fused_px = px(s.fused_cv_rmse_norm)
+        fused_px = error_px(fused=True)
         if ai_enabled:
-            detail, used = f"Ortalama sapma {fused_px} px. Yalnızca iris ile {iris_px} px.", fused_px
+            detail, used = f"{name} {text(fused_px)}. Yalnızca iris ile {text(iris_px)}.", fused_px
         else:
-            detail, used = f"AI kapalı. Ortalama sapma {iris_px} px, AI ile {fused_px} px.", iris_px
-        return CalibrationStatus(title, detail, theme.WARN if low else theme.OK, used)
+            detail, used = f"AI kapalı. {name} {text(iris_px)}, AI ile {text(fused_px)}.", iris_px
+        return CalibrationStatus(title, detail, color, used)
     if needs_ai:
-        return CalibrationStatus(title, f"Ortalama sapma {iris_px} px. {ai_hint}", theme.WARN, iris_px)
-    return CalibrationStatus(title, f"Ortalama sapma {iris_px} px.", theme.WARN if low else theme.OK, iris_px)
+        return CalibrationStatus(title, f"{name} {text(iris_px)}. {ai_hint}", theme.WARN, iris_px)
+    return CalibrationStatus(title, f"{name} {text(iris_px)}.", color, iris_px)
+
+
+# Time the user needs to turn the head in all four directions, on top of the frames used.
+_HEAD_TURN_SECONDS = 4.0
 
 
 def _calibration_seconds(mode: str) -> int:
-    """Shortest run time of a calibration mode, rounded to 5 s."""
-    total = sum(
-        CalibrationWindow.TRAVEL_SECONDS + step.settle_seconds + step.samples_needed / _CAMERA_FPS
-        for step in build_calibration_steps(mode)
-    )
+    """Usual run time of a calibration mode without repeated targets, rounded to 5 s."""
+    steps = build_calibration_steps(mode)
+    total = CalibrationWindow.INTRO_SECONDS * len({step.kind for step in steps})
+    for step in steps:
+        total += CalibrationWindow.TRAVEL_SECONDS + step.settle_seconds + step.samples_needed / _CAMERA_FPS
+        if step.kind == "head":
+            total += _HEAD_TURN_SECONDS
     return int(round(total / 5.0) * 5)
 
 
@@ -578,9 +612,11 @@ class MainWindow(QMainWindow):
         return f"{round(size.width() * dpr)} × {round(size.height() * dpr)}"
 
     def _refresh_calibration(self) -> None:
-        geo = self._get_selected_screen().geometry()
-        diag = (geo.width() ** 2 + geo.height() ** 2) ** 0.5
-        status = calibration_status(self._calibrator, self._ai_enabled, diag)
+        screen = self._get_selected_screen()
+        geo = screen.geometry()
+        status = calibration_status(
+            self._calibrator, self._ai_enabled, (geo.width(), geo.height()), pixels_per_cm(screen)
+        )
         self._cal_title.setText(status.title)
         self._cal_detail.setText(status.detail)
         self._accuracy_view.show_error(status.error_px, (geo.width(), geo.height()), status.color)
@@ -952,6 +988,8 @@ class MainWindow(QMainWindow):
             calibrator=self._calibrator,
             mode=self._config.calibration_mode,
             accent_color=self._config.overlay_color,
+            mirrored=self._config.mirror_camera,
+            head_gain=self._config.head_gain,
         )
         self._calibration_window = cal_win
         self._tracker.observation_ready.connect(cal_win.on_observation)
@@ -980,6 +1018,7 @@ class MainWindow(QMainWindow):
 
     def _on_calibration_cancelled(self, reason: str) -> None:
         self._cleanup_calibration_window()
+        self._refresh_calibration()  # a result that could not be written is still in use
         self._show_notice(reason, "alert", theme.WARN)
 
     def hide_to_tray(self) -> None:
