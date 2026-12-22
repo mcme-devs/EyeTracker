@@ -92,7 +92,11 @@ Motivasyon için proposal.md → Why bölümüne bak. Bugünkü durum:
 
 ### D6 — Linux pencere ve overlay
 - `main.main()`, `QApplication` oluşturulmadan önce `sys.platform.startswith("linux")` ise `os.environ.setdefault("QT_QPA_PLATFORM", "xcb")` çalıştırır.
-- Overlay'in Qt bayrakları (`WindowStaysOnTopHint | Tool | WindowTransparentForInput | WindowDoesNotAcceptFocus`) xcb'de yeterli. Win32 çağrıları zaten `_is_windows()` kontrolüyle korunuyor.
+- Overlay'in Qt bayraklarına (`WindowStaysOnTopHint | Tool | WindowTransparentForInput | WindowDoesNotAcceptFocus`) Linux'ta `X11BypassWindowManagerHint` eklenir.
+  - Uygulama sırasında değişti, sebebi: KWin ekran boyutundaki pencereyi panel dışındaki alana maximize ediyor ve overlay 34 px kayıyordu (2026-12-22'de ölçüldü).
+- Kalibrasyon penceresi xcb'de önce küçük açılır, hedef ekrana taşınır, sonra tam ekran yapılır; sonuç kontrol edilir ve gerekirse tekrarlanır.
+  - Uygulama sırasında değişti, sebebi: KWin yeni pencereyi etkin monitörde açıp orada tam ekran yapıyordu (2026-12-22'de gözlendi). Burada bypass kullanılmaz, çünkü ESC için klavye odağı gerekiyor.
+- Win32 çağrıları zaten `_is_windows()` kontrolüyle korunuyor.
 - `overlay_window`, `win32_overlay`'i bugünkü gibi içe aktarmaya devam eder. Modülün en üstünde Windows'a özgü bir içe aktarma yok: `ctypes.wintypes` Linux'ta da içe aktarılabiliyor, bu yüzden dokunulmaz.
 - `ctypes.windll` erişimleri `_is_windows()` kontrolünün arkasında kalır.
 - **Reddedilen:** Wayland'a özgü layer-shell. PyQt6'da LayerShellQt bağlaması yok.

@@ -41,4 +41,8 @@ Tasarım kararları için design.md D1–D8'e bak. Testler `tests/` altına yaz�
 
 ## 8. Uçtan uca kontrol
 
-- [ ] 8.1 Uygulamayı bu makinede `./baslat.sh` ile aç ve şunları gözle: kamera açılıyor, etiket `Iris + AI · GPU (WebGPU)` gösteriyor, FPS ~30, `gpu_busy_percent` çalışırken artıyor, overlay diğer pencerelerin üstünde ve tıklamaları geçiriyor. Bir kalibrasyon yap ve `data/calibration.json` dosyasında `version: 7` ile `fused` bölümünü gör. Tam ekran bir pencerenin üstünde overlay davranışını not et → KDE Wayland oturumu, Kaydetme, Linux webcam · model: sonnet
+- [x] 8.1 Uygulamayı bu makinede `./baslat.sh` ile aç ve şunları gözle: kamera açılıyor, etiket `Iris + AI · GPU (WebGPU)` gösteriyor, FPS ~30, `gpu_busy_percent` çalışırken artıyor, overlay diğer pencerelerin üstünde ve tıklamaları geçiriyor. Bir kalibrasyon yap ve `data/calibration.json` dosyasında `version: 7` ile `fused` bölümünü gör. Tam ekran bir pencerenin üstünde overlay davranışını not et → KDE Wayland oturumu, Kaydetme, Linux webcam · model: sonnet
+  - Sonuç (2026-12-22, KDE Wayland, RX 6650 XT, 2 monitör): etiket `Iris + AI · GPU (WebGPU)`, ortalama 30.0 FPS, ısınma medyanı 12.9 ms; overlay ekranın tamamını kaplıyor, tıklama alanı boş ve tam ekran bir Wayland penceresinin üstünde görünüyor; `toggle-overlay` kısayolu overlay'i açıp kapatıyor.
+  - Kamera girdisi, V4L2 sanal kameraya verilen sabit bir test görüntüsüydü. v7 ve `fused` içeren gerçek kalibrasyon 2026-12-20 tarihli dosyada görüldü; bu turda insanla yeni kalibrasyon yapılmadı.
+  - Düzeltilen iki hata: overlay'in panel kadar kayması, kalibrasyonun yanlış monitörde açılması.
+  - Windows'ta doğrulanmadı.

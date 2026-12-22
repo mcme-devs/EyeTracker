@@ -28,9 +28,24 @@ Sistem Linux'ta Qt'yi, kullanıcı `QT_QPA_PLATFORM` değişkenini kendisi verme
 - **WHEN** uygulama KDE Wayland oturumunda `QT_QPA_PLATFORM` verilmeden açılır
 - **THEN** Qt `xcb` platformunu kullanır, overlay diğer pencerelerin üstünde görünür ve overlay alanındaki tıklamalar alttaki pencereye gider
 
+#### Scenario: Panelli ekranda overlay konumu
+- **WHEN** overlay, masaüstü panelinin bulunduğu bir ekranda gösterilir
+- **THEN** overlay panel alanı dahil ekranın tamamını kaplar ve bakış noktası kaymaz
+
+#### Scenario: Tam ekran uygulama
+- **WHEN** aynı ekranda bir uygulama tam ekran çalışır
+- **THEN** overlay o uygulamanın üstünde görünür
+
 #### Scenario: Kullanıcı platformu kendisi seçtiyse
 - **WHEN** `QT_QPA_PLATFORM=wayland` ayarlanmış halde uygulama açılır
 - **THEN** değişken değiştirilmez ve uygulama açılır
+
+### Requirement: Kalibrasyonun seçilen ekranda açılması
+Kalibrasyon penceresi, hangi ekran etkin olursa olsun kullanıcının seçtiği ekranda tam ekran açılmalıdır (SHALL). Hedef noktalar pencere yerine oturmadan başlamamalıdır (MUST).
+
+#### Scenario: Etkin olmayan monitörde kalibrasyon
+- **WHEN** Linux'ta iki monitör varken etkin olmayan monitör seçilip kalibrasyon başlatılır
+- **THEN** pencere seçilen monitörü tamamen kaplar ve ilk hedef ondan sonra başlar
 
 ### Requirement: Linux'ta global kısayollar
 Sistem Linux'ta overlay aç/kapa, kalibrasyon, duraklat ve ortala kısayollarını xdg-desktop-portal GlobalShortcuts ile kaydetmelidir (SHALL). Önerilen tuşlar Windows'takilerle aynı olmalıdır: Ctrl+Shift+E/C/P/R. Kısayol tetiklenince Windows'takiyle aynı eylem çalışmalıdır (SHALL).
