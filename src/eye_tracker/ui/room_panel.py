@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import html
 from typing import Optional
 
 from PyQt6.QtCore import QPointF, Qt, QTimer, pyqtSignal
@@ -56,7 +57,8 @@ class _PeerRow(QWidget):
         self._dot.color = peer.color
         self._dot.update()
         self._name.setText(self.fontMetrics().elidedText(peer.name, Qt.TextElideMode.ElideRight, 120))
-        self._name.setToolTip(peer.name)
+        # Tooltips have no plain-text mode, and the name comes from someone else's computer.
+        self._name.setToolTip(f"<span>{html.escape(peer.name)}</span>")
         self._path.setText(path_text(peer.direct, peer.rtt_ms))
         self._kick.setAccessibleName(f"{peer.name} kişisini odadan çıkar")
         self._kick.setToolTip("Odadan çıkar ve oda kodunu yenile")

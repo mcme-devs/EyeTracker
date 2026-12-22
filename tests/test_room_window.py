@@ -122,3 +122,15 @@ def test_joining_needs_a_name_and_a_valid_code(windows: Any) -> None:
     win._room_panel._code.setText("merhaba")
     click(win, "Odaya katıl")
     assert "oda kodu değil" in win._room_panel._error.text() and win._room is None
+
+
+def test_markup_in_a_name_is_shown_as_text(windows: Any) -> None:
+    win = windows()
+    name = "<img src=//a.co/x>"
+    win._on_room_changed(RoomState(role="host", phase="open", code="x"))
+    win._on_room_changed(RoomState(role="host", phase="open", code="x", peers=(Peer("a", name, "#C084FC"),)))
+    assert "<img" not in win._room_panel._rows[0]._name.toolTip()
+    win._room_panel.show_state(RoomState(role="guest", phase="open", host_name=name), "Ekran 1")
+    plain = main_window.Qt.TextFormat.PlainText
+    for shown in (win._room_panel._rows[0]._name, win._room_panel._guest_title, win._status_title):
+        assert "<img" in shown.text() and shown.textFormat() == plain
