@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections import deque
 import math
+import sys
 import time
 
 from PyQt6.QtCore import QPointF, QRect, Qt, QTimer
@@ -14,19 +15,29 @@ from ..config import OverlayStyle
 from .win32_overlay import apply_click_through_topmost, reinforce_topmost
 
 
+def overlay_window_flags(platform: str = sys.platform) -> Qt.WindowType:
+    """Frameless, always-on-top, click-through window flags for this platform."""
+    flags = (
+        Qt.WindowType.FramelessWindowHint
+        | Qt.WindowType.WindowStaysOnTopHint
+        | Qt.WindowType.Tool
+        | Qt.WindowType.WindowTransparentForInput
+        | Qt.WindowType.WindowDoesNotAcceptFocus
+    )
+    if platform.startswith("linux"):
+        # A managed screen-sized window gets maximized into the area beside the panels,
+        # which shifts the gaze point, and it can end up below fullscreen apps.
+        flags |= Qt.WindowType.X11BypassWindowManagerHint
+    return flags
+
+
 class GazeOverlayWindow(QWidget):
     """Renders a 60 FPS gaze indicator floating transparently over all applications."""
 
     def __init__(self, screen: QScreen) -> None:
         super().__init__(None)
         self.setWindowTitle("EyeTracker Overlay")
-        self.setWindowFlags(
-            Qt.WindowType.FramelessWindowHint
-            | Qt.WindowType.WindowStaysOnTopHint
-            | Qt.WindowType.Tool
-            | Qt.WindowType.WindowTransparentForInput
-            | Qt.WindowType.WindowDoesNotAcceptFocus
-        )
+        self.setWindowFlags(overlay_window_flags())
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
         self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)

@@ -47,3 +47,13 @@ def test_windows_qt_platform_untouched() -> None:
     env: dict[str, str] = {}
     configure_qt_platform(env, "win32")
     assert env == {}
+
+
+def test_linux_overlay_bypasses_window_manager_placement() -> None:
+    from PyQt6.QtCore import Qt
+
+    from eye_tracker.ui.overlay_window import overlay_window_flags
+
+    bypass = Qt.WindowType.X11BypassWindowManagerHint
+    assert overlay_window_flags("linux") & bypass
+    assert overlay_window_flags("win32") == overlay_window_flags("linux") & ~bypass
