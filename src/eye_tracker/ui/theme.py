@@ -97,6 +97,30 @@ QPushButton#Icon {{ padding: 0; min-width: {CONTROL_HEIGHT - 4}px; max-width: {C
 QPushButton#Tile {{ padding: 0; min-height: {TILE_HEIGHT}px; max-height: {TILE_HEIGHT}px; }}
 QPushButton#Swatch {{ padding: 0; min-height: 28px; max-height: 28px; min-width: 28px; max-width: 28px; }}
 
+QPushButton#Tab {{
+    background: transparent; color: {TEXT_MUTED}; font-weight: 600;
+    border: none; border-bottom: 2px solid {FIELD_HOVER}; border-radius: 0; padding: 0;
+}}
+QPushButton#Tab:hover {{ color: {TEXT}; }}
+QPushButton#Tab:checked {{ color: {TEXT}; border-bottom-color: {accent}; }}
+QPushButton#Tab:focus {{ border: 2px solid {TEXT}; border-radius: {RADIUS_CONTROL}px; }}
+
+QLineEdit {{
+    background: {FIELD};
+    color: {TEXT};
+    font-size: {FONT_BODY}px;
+    border: 2px solid transparent;
+    border-radius: {RADIUS_CONTROL}px;
+    padding: 0 {SPACE_2 - 2}px;
+    min-height: {CONTROL_HEIGHT - 4}px;
+    selection-background-color: {accent};
+    selection-color: {text_on(accent)};
+}}
+QLineEdit:hover {{ background: {FIELD_HOVER}; }}
+QLineEdit:focus {{ border-color: {TEXT}; }}
+QLineEdit:read-only {{ background: {WELL}; color: {TEXT_MUTED}; }}
+QLabel#Error {{ color: {ERROR}; font-size: {FONT_CAPTION}px; }}
+
 QComboBox {{
     background: {FIELD};
     border: 2px solid transparent;

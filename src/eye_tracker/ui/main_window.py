@@ -15,17 +15,21 @@ from PyQt6.QtWidgets import (
     QHBoxLayout,
     QMainWindow,
     QMenu,
+    QStackedWidget,
     QSystemTrayIcon,
     QVBoxLayout,
     QWidget,
 )
 
-from ..config import COLOR_PRESETS, RESOLUTION_PRESETS, STYLE_LABELS, AppConfig
+from ..config import COLOR_PRESETS, RESOLUTION_PRESETS, ROOM_PATH, STYLE_LABELS, AppConfig
 from ..gaze_model import CalibrationSummary, GazeCalibrator, build_calibration_steps
+from ..room import Invite, Peer, RoomState, to_shared
+from ..room_link import RoomLink
 from ..tracker_thread import EyeTrackerThread, enumerate_cameras
 from . import icons, theme
 from .calibration_window import CalibrationWindow
 from .overlay_window import GazeOverlayWindow
+from .room_panel import RoomPanel
 from .widgets import AccuracyView, CameraView, MarkerTile, Select, SliderRow, Swatch, Switch, button, field, label, set_button_icon
 
 NOTICE_MS = 3500
@@ -134,6 +138,9 @@ class MainWindow(QMainWindow):
         self._active_backend = ""
         self._active_fps = 0.0
         self._ai_enabled = False
+        self._room: Optional[RoomLink] = None
+        self._room_state = RoomState()
+        self._guest_marker_shown = False
         self._notice: Optional[tuple[str, str, str]] = None
         self._notice_timer = QTimer(self)
         self._notice_timer.setSingleShot(True)
@@ -177,9 +184,7 @@ class MainWindow(QMainWindow):
         self._tracker.finished.connect(self._on_tracker_finished)
         self._tracker.start()
 
-        if self._config.overlay_enabled:
-            self._overlay.show()
-
+        self._refresh_overlay()
         self._refresh_calibration()
         self._refresh_toggles()
         self._refresh_status()
@@ -324,8 +329,36 @@ class MainWindow(QMainWindow):
         panel.setObjectName("Settings")
         panel.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         panel.setFixedWidth(344)
-        column = QVBoxLayout(panel)
-        column.setContentsMargins(theme.SPACE_6, theme.SPACE_4 + theme.SPACE_1, theme.SPACE_6, theme.SPACE_6)
+        outer = QVBoxLayout(panel)
+        outer.setContentsMargins(theme.SPACE_6, theme.SPACE_3, theme.SPACE_6, theme.SPACE_6)
+        outer.setSpacing(theme.SPACE_4)
+        self._pages = QStackedWidget()
+        self._room_panel = RoomPanel(self._config.room_name)
+        self._room_panel.open_requested.connect(self._on_open_room)
+        self._room_panel.join_requested.connect(self._on_join_room)
+        self._room_panel.leave_requested.connect(self._leave_room)
+        self._room_panel.kick_requested.connect(self._on_kick)
+
+        tabs = QHBoxLayout()
+        tabs.setSpacing(0)
+        tab_group = QButtonGroup(self)
+        self._tabs = []
+        for index, (text, page) in enumerate((("Ayarlar", self._build_settings()), ("Oda", self._room_panel))):
+            tab = button(text, "", "Tab", lambda i=index: self._pages.setCurrentIndex(i))
+            tab.setCheckable(True)
+            tab.setChecked(index == 0)
+            tab_group.addButton(tab)
+            tabs.addWidget(tab, 1)
+            self._tabs.append(tab)
+            self._pages.addWidget(page)
+        outer.addLayout(tabs)
+        outer.addWidget(self._pages, 1)
+        return panel
+
+    def _build_settings(self) -> QWidget:
+        page = QWidget()
+        column = QVBoxLayout(page)
+        column.setContentsMargins(0, 0, 0, 0)
         column.setSpacing(theme.SPACE_3)
 
         # Calibration
@@ -426,7 +459,7 @@ class MainWindow(QMainWindow):
         )
         column.addStretch(1)
         column.addWidget(label("Discord yayınında pencereyi değil, tüm ekranı paylaş.", "Caption", wrap=True))
-        return panel
+        return page
 
     def _apply_accent(self) -> None:
         """The marker color is also the panel's accent."""
@@ -553,7 +586,7 @@ class MainWindow(QMainWindow):
         self._accuracy_view.show_error(status.error_px, (geo.width(), geo.height()), status.color)
 
     def _refresh_toggles(self) -> None:
-        shown = self._config.overlay_enabled
+        shown = self._own_marker_shown()
         text = "İşaretçiyi gizle" if shown else "İşaretçiyi göster"
         self._overlay_btn.setText(text)
         set_button_icon(self._overlay_btn, "eye-off" if shown else "eye")
@@ -689,6 +722,9 @@ class MainWindow(QMainWindow):
         if self._paused or self._calibrating:
             return
         self._overlay.update_gaze(x_norm, y_norm, face_ok, is_blinking)
+        if self._room is not None and self._room_state.role == "guest":
+            shared = to_shared(x_norm, y_norm, self._screen_size(), self._room_state.screen) if face_ok else None
+            self._room.send_gaze(*(shared or (0.5, 0.5)), shared is not None)
         if face_ok != self._face_ok:
             self._face_ok = face_ok
             self._refresh_status()
@@ -738,6 +774,9 @@ class MainWindow(QMainWindow):
             return
         self._config.monitor_index = int(mon_idx)
         self._overlay.set_screen(self._get_selected_screen())
+        if self._room is not None:
+            self._room.set_screen(self._screen_size())
+            self._refresh_room()
         self._config.save()
         self._refresh_calibration()
 
@@ -765,6 +804,8 @@ class MainWindow(QMainWindow):
         icon = _create_app_icon(hex_val)
         self.setWindowIcon(icon)
         self._tray.setIcon(icon)
+        if self._room is not None:
+            self._room.set_color(hex_val)
         self._config.save()
 
     def _on_trail_toggled(self, checked: bool) -> None:
@@ -794,24 +835,100 @@ class MainWindow(QMainWindow):
         self._tracker.set_head_gain(self._config.head_gain)
         self._config.save()
 
+    # --- Markers on screen ---
+
+    def _own_marker_shown(self) -> bool:
+        """A guest's own marker comes back inside the stream, so it starts hidden in a room."""
+        return self._guest_marker_shown if self._room_state.role == "guest" else self._config.overlay_enabled
+
+    def _refresh_overlay(self) -> None:
+        own = self._own_marker_shown() and not self._paused
+        self._overlay.set_own_visible(own)
+        self._overlay.setVisible((own or bool(self._room_state.peers)) and not self._calibrating)
+
     def toggle_overlay(self) -> None:
-        self._config.overlay_enabled = not self._config.overlay_enabled
-        if self._config.overlay_enabled and not self._paused and not self._calibrating:
-            self._overlay.show()
+        if self._room_state.role == "guest":
+            self._guest_marker_shown = not self._guest_marker_shown
         else:
-            self._overlay.hide()
+            self._config.overlay_enabled = not self._config.overlay_enabled
+            self._config.save()
+        self._refresh_overlay()
         self._refresh_toggles()
-        self._config.save()
 
     def toggle_pause(self) -> None:
         self._paused = not self._paused
         self._tracker.set_paused(self._paused)
-        if self._paused:
-            self._overlay.hide()
-        elif self._config.overlay_enabled and not self._calibrating:
-            self._overlay.show()
+        self._refresh_overlay()
         self._refresh_toggles()
         self._refresh_status()
+
+    # --- Room ---
+
+    def _screen_size(self) -> tuple[int, int]:
+        size = self._get_selected_screen().geometry().size()
+        return size.width(), size.height()
+
+    def _on_open_room(self, name: str) -> None:
+        self._start_room(name)
+
+    def _on_join_room(self, name: str, invite: Invite) -> None:
+        self._start_room(name, invite)
+
+    def _start_room(self, name: str, invite: Optional[Invite] = None) -> None:
+        if self._room is not None:
+            return
+        self._config.room_name = name
+        self._config.save()
+        self._guest_marker_shown = False
+        self._room = RoomLink(
+            name=name,
+            color=self._config.overlay_color,
+            screen=self._screen_size(),
+            invite=invite,
+            identity_path=ROOM_PATH,
+        )
+        self._room.changed.connect(self._on_room_changed)
+        self._room.peer_gaze.connect(self._overlay.update_guest_gaze)
+        self._room.finished.connect(self._on_room_finished)
+        self._on_room_changed(self._room.state)
+        self._room.start()
+
+    def _leave_room(self) -> None:
+        if self._room is not None:
+            self._room.stop()
+
+    def _on_kick(self, peer: Peer) -> None:
+        if self._room is not None:
+            self._room.kick(peer.id)
+            self._show_notice(f"{peer.name} çıkarıldı, oda kodu yenilendi")
+
+    def _on_room_changed(self, state: RoomState) -> None:
+        previous, self._room_state = self._room_state, state
+        if state.role == "host" and previous.role == "host":
+            before, after = {p.id for p in previous.peers}, {p.id for p in state.peers}
+            for peer in state.peers:
+                if peer.id not in before:
+                    self._show_notice(f"{peer.name} odaya katıldı", "users")
+            for peer in previous.peers:
+                if peer.id not in after and self._notice is None:
+                    self._show_notice(f"{peer.name} odadan ayrıldı", "users", theme.TEXT_MUTED)
+        elif state.error:
+            self._show_notice(state.error.partition(". ")[0].rstrip("."), "alert", theme.WARN, WARNING_NOTICE_MS)
+        self._overlay.set_guests((p.id, p.name, p.color) for p in state.peers)
+        self._overlay.set_own_name(self._config.room_name if state.peers else "")
+        self._refresh_room()
+        self._refresh_overlay()
+        self._refresh_toggles()
+
+    def _refresh_room(self) -> None:
+        state = self._room_state
+        self._room_panel.show_state(state, f"Ekran {self._config.monitor_index + 1}")
+        active = state.role and state.phase != "connecting"
+        self._tabs[1].setText(f"Oda ({len(state.peers) + 1})" if state.role == "host" and active else
+                              "Oda (bağlı)" if active else "Oda")
+
+    def _on_room_finished(self) -> None:
+        self._room = None
 
     def recenter_gaze(self) -> None:
         if self._tracker.recenter_now():
@@ -826,7 +943,7 @@ class MainWindow(QMainWindow):
             self.toggle_pause()
 
         self._calibrating = True
-        self._overlay.hide()
+        self._refresh_overlay()
 
         cal_win = CalibrationWindow(
             screen=self._get_selected_screen(),
@@ -851,8 +968,7 @@ class MainWindow(QMainWindow):
             self._calibration_window.deleteLater()
             self._calibration_window = None
         self._calibrating = False
-        if self._config.overlay_enabled and not self._paused:
-            self._overlay.show()
+        self._refresh_overlay()
 
     def _on_calibration_completed(self, summary: CalibrationSummary) -> None:
         self._cleanup_calibration_window()
@@ -901,8 +1017,13 @@ class MainWindow(QMainWindow):
         self._config.save()
         if self._hotkeys is not None:
             self._hotkeys.unregister_all()
+        room = self._room
+        if room is not None:
+            room.stop()
         self._tracker.stop()
         self._tracker.wait(2000)
+        if room is not None:
+            room.wait(5000)
         self._overlay.close()
         self._tray.hide()
 

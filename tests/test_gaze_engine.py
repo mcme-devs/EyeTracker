@@ -242,9 +242,9 @@ def test_win32_overlay_click_through_topmost_and_hotkey_filter() -> None:
             show_trail=True,
         )
         overlay.update_gaze(0.45, 0.55, face_detected=True, is_blinking=False)
-        overlay._visibility_alpha = 1.0
-        overlay._trail.append((0.40, 0.50))
-        overlay._trail.append((0.45, 0.55))
+        overlay.own._visibility_alpha = 1.0
+        overlay.own._trail.append((0.40, 0.50))
+        overlay.own._trail.append((0.45, 0.55))
         overlay.repaint()
         app.processEvents()
 

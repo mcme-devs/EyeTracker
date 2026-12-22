@@ -7,6 +7,7 @@ Webcam-based gaze tracker with a transparent, always-on-top, click-through scree
 - 9 / 13 / 16-point calibration
 - Overlay styles: ghost, ring, dot, trail — adjustable color, size and opacity
 - Smoothing filter and blink detection
+- Shared rooms: friends watching your stream appear on your screen as named markers
 
 ## Requirements
 - Windows 10/11, or Linux (tested on KDE Plasma Wayland with an AMD GPU)
@@ -38,6 +39,17 @@ Linux: run `./baslat.sh` or `.venv/bin/python run.py`.
 
 Global shortcuts: `Ctrl+Shift+E` overlay on/off, `Ctrl+Shift+C` calibrate, `Ctrl+Shift+P` pause, `Ctrl+Shift+R` recenter.
 Settings and calibration data are stored locally in `data/` (not tracked by git).
+
+### Shared room
+Several people can show where they look on one shared screen, for example a Discord stream.
+
+1. The person sharing the screen opens the **Oda** tab, enters a name, clicks **Oda aç** and sends the code to the others.
+2. The others paste the code, click **Odaya katıl**, put the stream in full screen on the monitor chosen under **Ekran**, and calibrate on it.
+3. Their markers appear on the host's screen, and through the stream everyone sees them.
+
+Nobody needs a static IP, an open port or a certificate. Connections are made with [iroh](https://www.iroh.computer): peer to peer and end-to-end encrypted, through a relay when the networks allow no direct route. The default relays are n0's free public ones, which come without an uptime guarantee. Only the name, marker color and gaze position are sent, never the camera image; people in a room can see each other's IP address.
+
+A viewer sees the stream with a delay, so their marker lags behind on fast-moving content. The room code stays the same between runs (`data/room.json`); removing someone renews it. After updating from a version without rooms, run the installation step again to get the `iroh` package.
 
 Calibration files are saved as version 7. Older version 6 files still load (iris-only); recalibrate once to enable the GPU model. Older app versions cannot read version 7 files: recalibrate there or delete `data/calibration.json`.
 
