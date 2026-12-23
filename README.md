@@ -4,7 +4,7 @@ Webcam-based gaze tracker with a transparent, always-on-top, click-through scree
 
 ## Features
 - MediaPipe Face Landmarker iris + head-pose tracking, plus a ResNet34 ONNX gaze model on the GPU (DirectML on Windows, WebGPU/Vulkan on Linux); without a fast GPU it falls back to iris-only tracking
-- 9 / 13 / 16-point calibration that learns eye and head movement separately, repeats targets that do not fit, and measures the real error at the end
+- 9 / 13 / 16-point calibration with a light, distance and framing check first; it repeats targets that do not fit and measures the real error at the end
 - Overlay styles: ghost, ring, dot, trail — adjustable color, size and opacity
 - Smoothing filter and blink detection
 - Shared rooms: friends watching your stream appear on your screen as named markers
@@ -38,7 +38,7 @@ Windows: run `Baslat.bat` or `.venv\Scripts\python run.py`.
 Linux: run `./baslat.sh` or `.venv/bin/python run.py`.
 
 Global shortcuts: `Ctrl+Shift+E` overlay on/off, `Ctrl+Shift+C` calibrate, `Ctrl+Shift+P` pause, `Ctrl+Shift+R` recenter.
-Settings and calibration data are stored locally in `data/` (not tracked by git).
+Settings and calibration data are stored locally in `data/` (not tracked by git). `data/calibration_samples.json` holds the measured angles of the last calibration, without images, so accuracy problems can be examined.
 
 ### Shared room
 Several people can show where they look on one shared screen, for example a Discord stream.

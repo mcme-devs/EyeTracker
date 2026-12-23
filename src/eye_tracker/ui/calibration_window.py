@@ -1,7 +1,8 @@
-"""Fullscreen calibration: eyes over a grid, head turns on fixed targets, then a measured check.
+"""Fullscreen calibration: camera and light check, a grid of targets, then a measured check.
 
-If the head follows the targets, head angle and gaze angle rise together and the fit cannot tell
-them apart. So the grid is collected with a still head, and separate steps turn only the head.
+If the head always turns by the same share of the way to a target, head angle and gaze angle
+rise together and the fit cannot tell them apart. So on each target the head follows slowly
+while the eyes already rest on it.
 """
 
 from __future__ import annotations
@@ -12,29 +13,31 @@ from typing import Optional
 
 import numpy as np
 from PyQt6.QtCore import QPointF, QRectF, Qt, QTimer, pyqtSignal
-from PyQt6.QtGui import QColor, QFont, QGuiApplication, QKeyEvent, QPainter, QPen, QScreen
+from PyQt6.QtGui import QColor, QFont, QGuiApplication, QImage, QKeyEvent, QPainter, QPen, QScreen
 from PyQt6.QtWidgets import QHBoxLayout, QVBoxLayout, QWidget
 
 from ..gaze_model import (
-    HEAD_SAMPLES_PER_DIRECTION,
     CalibrationStep,
     CalibrationSummary,
+    CheckPoint,
     GazeCalibrator,
     GazeObservation,
     build_calibration_steps,
+    check_errors,
 )
+from ..image_quality import CameraReading, ReadinessMonitor
 from . import theme
-from .widgets import button, format_distance, label, pixels_per_cm, set_button_icon
+from .widgets import CameraView, ReadinessRow, button, format_distance, label, pixels_per_cm, set_button_icon
 
 # Heading and explanation shown before the first step of each kind.
 _INTRO = {
-    "look": ("Gözlerinle bak", "Başını sabit tut. Noktayı yalnızca gözlerinle izle."),
-    "head": ("Şimdi başını çevir", "Gözünü noktadan ayırma. Başını yavaşça sola, sağa, yukarı ve aşağı çevir."),
-    "check": ("Son kontrol", "Başın serbest. Noktalara her zamanki gibi bak, sapmayı ölçüyoruz."),
+    "look": ("Noktayı izle", "Önce gözünle bak, sonra başını da yavaşça noktaya doğru çevir."),
+    "check": ("Son kontrol", "Noktalara her zamanki gibi bak, sapmayı ölçüyoruz."),
 }
-_STAGE_NAME = {"look": "Gözler", "head": "Baş", "check": "Kontrol"}
-# Head directions in screen terms: name for the hint, and the arc's middle angle in Qt degrees.
-_DIRECTIONS = (("sağa", 0), ("yukarı", 90), ("sola", 180), ("aşağı", 270))
+_STAGE_NAME = {"look": "Nokta", "check": "Kontrol"}
+# The previous calibration is recommended when the new one is worse by more than this; five
+# check points cannot tell smaller differences from chance.
+_WORSE_RATIO = 1.2
 
 
 class CalibrationWindow(QWidget):
@@ -45,19 +48,10 @@ class CalibrationWindow(QWidget):
 
     calibration_completed = pyqtSignal(object)  # CalibrationSummary
     calibration_cancelled = pyqtSignal(str)
+    preparing_changed = pyqtSignal(bool)  # needs camera images and readings while True
 
     TRAVEL_SECONDS = 0.32
     INTRO_SECONDS = 3.5
-    # Head angles in radians. Turning past HEAD_STILL pauses a "look" step; the head has moved
-    # enough for a "head" step at HEAD_REACH.
-    HEAD_STILL = (0.12, 0.10)  # yaw, pitch
-    HEAD_REACH = (0.14, 0.09)
-    HEAD_IGNORE = 0.6  # landmarks are unreliable beyond this
-    # A head held elsewhere this long is a new sitting position, not a glance.
-    HEAD_RESETTLE_SECONDS = 3.0
-    # Longest time for one head step; the directions reached until then are used.
-    HEAD_STEP_LIMIT = 15.0
-    MIN_DIRECTION_SAMPLES = 4
     # X11 placement: how often to check the window's position, and when to give up.
     PLACEMENT_INTERVAL_MS = 100
     PLACEMENT_MAX_CHECKS = 40
@@ -68,7 +62,6 @@ class CalibrationWindow(QWidget):
         calibrator: GazeCalibrator,
         mode: str = "13-point",
         accent_color: str = "#22D3EE",
-        mirrored: bool = True,
         head_gain: float = 1.0,
     ) -> None:
         super().__init__(None)
@@ -82,13 +75,14 @@ class CalibrationWindow(QWidget):
         self._target_geometry = screen.geometry()
         self.setGeometry(self._target_geometry)
         self.setCursor(Qt.CursorShape.BlankCursor)
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
 
         self._calibrator = calibrator
         self._mode = mode
         self._accent = QColor(accent_color)
-        self._yaw_sign = 1.0 if mirrored else -1.0  # positive yaw: towards the screen's right
         self._head_gain = head_gain  # the check measures with the user's own setting
         self._px_per_cm = pixels_per_cm(screen)
+        self._preparation: Optional[QWidget] = None
         self._result: Optional[QWidget] = None
         self._result_primary: Optional[QWidget] = None
         self.setStyleSheet(theme.stylesheet(accent_color))
@@ -117,13 +111,10 @@ class CalibrationWindow(QWidget):
         self._curr_pos = self._steps[0].target_xy
         self._display_pos = self._steps[0].target_xy
         self._stage_start = time.perf_counter()
-        self._phase = "intro"  # "intro" -> "settle" -> "collect" -> "travel" -> ... -> "result"
+        # "prepare" -> "intro" -> "settle" -> "collect" -> "travel" -> ... -> "result"
+        self._phase = "intro"
         self._samples: list[np.ndarray] = []
-        self._head_samples: list[list[np.ndarray]] = [[] for _ in _DIRECTIONS]
-
-        self._neutral_head: Optional[tuple[float, float]] = None  # yaw, pitch at the first target
-        self._head_angles: list[tuple[float, float]] = []
-        self._head_off_since: Optional[float] = None
+        self._previous_checks: list[CheckPoint] = []  # the calibration in use, same check points
 
         self._face_seen_at = time.perf_counter()
         self._last_blinking = False
@@ -149,8 +140,86 @@ class CalibrationWindow(QWidget):
         self._placed = True
         self.raise_()
         self.activateWindow()
-        self._stage_start = time.perf_counter()
+        self._prepare()
         self._timer.start()
+
+    # --- Preparation ---
+
+    def _prepare(self) -> None:
+        """Show the camera image and what to improve; the user decides when to start."""
+        self._phase = "prepare"
+        self._monitor = ReadinessMonitor()
+        panel = QWidget(self)
+        panel.setObjectName("Settings")
+        panel.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        panel.setFixedWidth(600)
+        column = QVBoxLayout(panel)
+        column.setContentsMargins(theme.SPACE_6, theme.SPACE_6, theme.SPACE_6, theme.SPACE_6)
+        column.setSpacing(theme.SPACE_3)
+        column.addWidget(label("Başlamadan önce", "Title"))
+        self._camera_view = CameraView()
+        self._camera_view.setFixedHeight(288)
+        self._camera_view.show_message("loader", "Görüntü bekleniyor")
+        column.addWidget(self._camera_view)
+        self._rows = [ReadinessRow() for _ in range(ReadinessMonitor.ROW_COUNT)]
+        for row in self._rows:
+            column.addWidget(row)
+        self._start_btn = button("Yine de başla", "target", "Primary", self._end_preparation)
+        self._start_btn.setMinimumWidth(self._start_btn.sizeHint().width() + theme.SPACE_6)
+        set_button_icon(self._start_btn, "target", theme.text_on(self._accent.name()))
+        buttons = QHBoxLayout()
+        buttons.addWidget(self._start_btn)
+        buttons.addStretch(1)
+        buttons.addWidget(button("Vazgeç", "", "", lambda: self._stop("Kalibrasyon iptal edildi")))
+        column.addSpacing(theme.SPACE_1)
+        column.addLayout(buttons)
+        self._preparation = panel
+        self._refresh_preparation()
+        self._show_panel(panel)
+        self.setFocus()  # not on a button: Space and Enter mean start
+        self.setCursor(Qt.CursorShape.ArrowCursor)
+        self.preparing_changed.emit(True)
+
+    def _show_panel(self, panel: QWidget) -> None:
+        panel.adjustSize()
+        self._center(panel)
+        panel.show()
+
+    def _center(self, panel: QWidget) -> None:
+        panel.move((self.width() - panel.width()) // 2, (self.height() - panel.height()) // 2)
+
+    def resizeEvent(self, event) -> None:  # type: ignore[override]
+        super().resizeEvent(event)  # going fullscreen can finish after a panel is shown
+        for panel in (self._preparation, self._result):
+            if panel is not None:
+                self._center(panel)
+
+    def on_frame(self, image: QImage) -> None:
+        if self._phase == "prepare":
+            self._camera_view.show_image(image)
+
+    def on_reading(self, reading: CameraReading) -> None:
+        if self._phase == "prepare":
+            self._monitor.add(reading)
+            self._refresh_preparation()
+
+    def _refresh_preparation(self) -> None:
+        states = self._monitor.states()
+        for row, state in zip(self._rows, states):
+            row.show_state(state)
+        self._start_btn.setEnabled(self._monitor.face_visible)
+        self._start_btn.setText("Başla" if all(state.ok for state in states) else "Yine de başla")
+
+    def _end_preparation(self) -> None:
+        if self._preparation is not None:
+            self._preparation.hide()
+            self._preparation.deleteLater()
+            self._preparation = None
+        self.setCursor(Qt.CursorShape.BlankCursor)
+        self.setFocus()
+        self._phase = "intro"
+        self._stage_start = time.perf_counter()
+        self.preparing_changed.emit(False)
 
     def _move_onto_target(self) -> None:
         geo = self._target_geometry
@@ -197,68 +266,21 @@ class CalibrationWindow(QWidget):
         if self._phase != "collect" or obs.is_blinking:
             return
         step = self._current_step
-        if step.kind == "head":
-            self._collect_head_turn(obs, now)
-            return
-        if step.kind == "look" and not self._head_is_still(obs, now):
-            return
-
         self._samples.append(obs.model_features().copy())
         if len(self._samples) >= step.samples_needed:
             self._commit_current_target()
 
-    def _head_offset(self, obs: GazeObservation) -> tuple[float, float]:
-        yaw, pitch = self._neutral_head or (0.0, 0.0)
-        return obs.head_yaw - yaw, obs.head_pitch - pitch
-
-    def _head_is_still(self, obs: GazeObservation, now: float) -> bool:
-        """The first target sets the resting head position the other targets are held to."""
-        if self._neutral_head is None:
-            self._head_angles.append((obs.head_yaw, obs.head_pitch))
-            return True
-        yaw, pitch = self._head_offset(obs)
-        if abs(yaw) <= self.HEAD_STILL[0] and abs(pitch) <= self.HEAD_STILL[1]:
-            self._head_off_since = None
-            return True
-        if self._head_off_since is None:
-            self._head_off_since = now
-            self._samples.clear()  # the frames just before the turn belong to the same movement
-        elif now - self._head_off_since >= self.HEAD_RESETTLE_SECONDS:
-            self._neutral_head = (obs.head_yaw, obs.head_pitch)
-            self._head_off_since = None
-        return False
-
-    def _collect_head_turn(self, obs: GazeObservation, now: float) -> None:
-        yaw, pitch = self._head_offset(obs)
-        across = self._yaw_sign * yaw / self.HEAD_REACH[0]
-        down = pitch / self.HEAD_REACH[1]
-        if max(abs(yaw), abs(pitch)) <= self.HEAD_IGNORE and max(abs(across), abs(down)) >= 1.0:
-            if abs(across) >= abs(down):
-                direction = 0 if across > 0 else 2
-            else:
-                direction = 3 if down > 0 else 1
-            if len(self._head_samples[direction]) < HEAD_SAMPLES_PER_DIRECTION:
-                self._head_samples[direction].append(obs.model_features().copy())
-        done = all(len(group) >= HEAD_SAMPLES_PER_DIRECTION for group in self._head_samples)
-        if done or now - self._stage_start >= self.HEAD_STEP_LIMIT:
-            self._commit_current_target()
-
     def _commit_current_target(self) -> None:
         step = self._current_step
-        if step.kind == "head":
-            for group in self._head_samples:
-                if len(group) >= self.MIN_DIRECTION_SAMPLES:
-                    self._draft.add_target_samples(step.target_xy, group)
-        elif step.kind == "check":
+        if step.kind == "check":
             self._draft.add_check(step.target_xy, self._samples, self._head_gain)
+            if self._calibrator.is_calibrated:
+                self._previous_checks.append(self._calibrator.measure(step.target_xy, self._samples, self._head_gain))
         elif self._idx in self._repeat_of:
             self._draft.replace_target_samples(self._repeat_of[self._idx], self._samples)
         else:
             self._draft.add_target_samples(step.target_xy, self._samples)
-            if self._neutral_head is None and self._head_angles:
-                yaw, pitch = np.median(self._head_angles, axis=0)
-                self._neutral_head = (float(yaw), float(pitch))
-        self._clear_step_samples()
+        self._samples = []
         self._idx += 1
 
         if self._idx >= len(self._steps):
@@ -279,11 +301,6 @@ class CalibrationWindow(QWidget):
             self._phase = "travel"
         self._stage_start = time.perf_counter()
 
-    def _clear_step_samples(self) -> None:
-        self._samples = []
-        self._head_samples = [[] for _ in _DIRECTIONS]
-        self._head_off_since = None
-
     def _fit_draft(self) -> bool:
         """Fit before the check points; the first time, put targets that do not fit in again."""
         try:
@@ -294,7 +311,7 @@ class CalibrationWindow(QWidget):
         if not self._repeats_planned:
             self._repeats_planned = True
             for offset, target in enumerate(self._draft.targets_to_repeat(self._look_count)):
-                again = replace(self._steps[target], instruction="Bu noktayı bir kez daha ölçüyoruz. Başını sabit tut.")
+                again = replace(self._steps[target], instruction="Bu noktayı bir kez daha ölçüyoruz.")
                 self._steps.insert(self._idx + offset, again)
                 self._repeat_of[self._idx + offset] = target
         return True
@@ -306,42 +323,58 @@ class CalibrationWindow(QWidget):
         self._timer.stop()
         summary = self._draft.summary
         assert summary is not None
-        errors = summary.check_errors(self.width(), self.height(), fused=True)
+        try:
+            self._draft.save_samples()
+        except OSError:
+            pass  # only used to compare models later; the calibration itself is unaffected
+        size = (self.width(), self.height())
+        errors = summary.check_errors(*size, fused=True)
+        average = float(np.mean(errors))
+        previous = check_errors(self._previous_checks, *size, fused=True)
+        previous_average = float(np.mean(previous)) if previous else None
+        worse = previous_average is not None and average > _WORSE_RATIO * previous_average
         poor = summary.quality_label.startswith("Orta")
 
         panel = QWidget(self)
         panel.setObjectName("Settings")
         panel.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
-        panel.setFixedWidth(440)
+        panel.setFixedWidth(496)
         column = QVBoxLayout(panel)
         column.setContentsMargins(theme.SPACE_6, theme.SPACE_6, theme.SPACE_6, theme.SPACE_6)
         column.setSpacing(theme.SPACE_3)
-        average = format_distance(float(np.mean(errors)), self._px_per_cm)
-        column.addWidget(label(f"Ortalama sapma {average}", "Title"))
+        column.addWidget(label(f"Ortalama sapma {format_distance(average, self._px_per_cm)}", "Title"))
         largest = format_distance(max(errors), self._px_per_cm)
         column.addWidget(
             label(f"En büyük sapma {largest}. Çizgiler, baktığın noktadan işaretçinin gösterdiği yere gider.", "Muted", True)
         )
-        if poor:
-            column.addWidget(
-                label("Sapma yüksek. Yüzünü önden aydınlat, rahat bir oturuş bul ve bir kez daha dene.", wrap=True)
-            )
-        retry = button("Tekrar kalibre et", "refresh", "Primary" if poor else "", self._restart)
-        save = button("Kaydet", "check", "" if poor else "Primary", self._save_result)
-        primary = retry if poor else save
-        set_button_icon(primary, "refresh" if poor else "check", theme.text_on(self._accent.name()))
+        if previous_average is not None:
+            before = format_distance(previous_average, self._px_per_cm)
+            text = f"Şu anki kalibrasyonun aynı noktalarda {before} sapıyor."
+            column.addWidget(label(f"{text} Eskisi daha iyi." if worse else text, wrap=True))
+        if poor and not worse:
+            column.addWidget(label("Sapma yüksek. Işığını ve oturuşunu düzeltip bir kez daha dene.", wrap=True))
+        choices = {
+            "save": ("Kaydet", "check", self._save_result),
+            "retry": ("Tekrar kalibre et", "refresh", self._restart),
+            "keep": ("Eskisini koru", "x", self._discard),
+        }
+        order = ("keep", "retry", "save") if worse else ("retry", "save") if poor else ("save", "retry")
         row = QHBoxLayout()
         row.setSpacing(theme.SPACE_2)
-        row.addWidget(primary)
-        row.addWidget(save if poor else retry)
+        for name in order:
+            text, icon, action = choices[name]
+            choice = button(text, icon, "Primary" if name == order[0] else "", action)
+            row.addWidget(choice)
+            if name == order[0]:
+                primary = choice
+                set_button_icon(primary, icon, theme.text_on(self._accent.name()))
         row.addStretch(1)
-        row.addWidget(button("Vazgeç", "", "", self._discard))
+        if not worse:
+            row.addWidget(button("Vazgeç", "", "", self._discard))
         column.addSpacing(theme.SPACE_1)
         column.addLayout(row)
 
-        panel.adjustSize()
-        panel.move((self.width() - panel.width()) // 2, (self.height() - panel.height()) // 2)
-        panel.show()
+        self._show_panel(panel)
         primary.setFocus(Qt.FocusReason.OtherFocusReason)
         self._result, self._result_primary = panel, primary
         self.setCursor(Qt.CursorShape.ArrowCursor)
@@ -355,9 +388,8 @@ class CalibrationWindow(QWidget):
 
     def _restart(self) -> None:
         self._close_result()
-        self.setCursor(Qt.CursorShape.BlankCursor)
         self._reset_run()
-        self.setFocus()
+        self._prepare()
         self._timer.start()
 
     def _save_result(self) -> None:
@@ -413,7 +445,7 @@ class CalibrationWindow(QWidget):
             self._display_pos = self._curr_pos
             if elapsed >= step.settle_seconds:
                 self._phase = "collect"
-                self._clear_step_samples()
+                self._samples = []
                 self._stage_start = now
         else:
             self._display_pos = self._curr_pos
@@ -426,6 +458,12 @@ class CalibrationWindow(QWidget):
 
     def keyPressEvent(self, event: QKeyEvent) -> None:  # type: ignore[override]
         key = event.key()
+        if self._phase == "prepare":
+            if key == Qt.Key.Key_Escape:
+                self._stop("Kalibrasyon iptal edildi")
+            elif key in (Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Space) and self._start_btn.isEnabled():
+                self._start_btn.click()
+            return
         if self._phase == "result":
             if key == Qt.Key.Key_Escape:
                 self._discard()
@@ -441,8 +479,7 @@ class CalibrationWindow(QWidget):
             if self._phase == "intro":
                 self._end_intro()
             elif self._phase == "collect":
-                self._clear_step_samples()
-                self._stage_start = time.perf_counter()
+                self._samples = []
             return
         super().keyPressEvent(event)
 
@@ -452,16 +489,6 @@ class CalibrationWindow(QWidget):
             return theme.ERROR, "Yüzün görünmüyor. Kameraya dön ve ışığını kontrol et."
         if self._last_blinking:
             return theme.WARN, "Göz kırptın, noktaya bakmayı sürdür."
-        if self._head_off_since is not None:
-            return theme.WARN, "Başın döndü. Başlangıçtaki duruşuna dön, noktaya yalnızca gözlerinle bak."
-        if step.kind == "head" and self._phase == "collect":
-            missing = [
-                name
-                for (name, _angle), group in zip(_DIRECTIONS, self._head_samples)
-                if len(group) < HEAD_SAMPLES_PER_DIRECTION
-            ]
-            if 0 < len(missing) < len(_DIRECTIONS):
-                return theme.TEXT, f"Gözün noktada kalsın. Kalan yön: {', '.join(missing)}"
         return theme.TEXT_MUTED, step.instruction
 
     def _progress_text(self) -> str:
@@ -513,20 +540,6 @@ class CalibrationWindow(QWidget):
             painter.setBrush(QColor(theme.TEXT))
             painter.drawEllipse(target, 6.0, 6.0)
 
-    def _paint_head_arcs(self, painter: QPainter, cx: float, cy: float) -> None:
-        """One arc per direction around the target, filled as the head reaches it."""
-        radius, span = 52.0, 64
-        rect = QRectF(cx - radius, cy - radius, radius * 2, radius * 2)
-        painter.setBrush(Qt.BrushStyle.NoBrush)
-        for (_name, angle), group in zip(_DIRECTIONS, self._head_samples):
-            start = (angle - span // 2) * 16
-            painter.setPen(QPen(QColor(theme.LINE), 5.0, Qt.PenStyle.SolidLine, Qt.PenCapStyle.FlatCap))
-            painter.drawArc(rect, start, span * 16)
-            filled = span * min(1.0, len(group) / HEAD_SAMPLES_PER_DIRECTION)
-            if filled > 0.0:
-                painter.setPen(QPen(self._accent, 5.0, Qt.PenStyle.SolidLine, Qt.PenCapStyle.FlatCap))
-                painter.drawArc(rect, start, int(filled * 16))
-
     def _paint_guidance(self, painter: QPainter, w: float, h: float, step: CalibrationStep) -> None:
         """Text sits in the half of the screen away from the target, so it never covers it."""
         top = h * (0.22 if self._curr_pos[1] >= 0.45 else 0.62)
@@ -563,6 +576,9 @@ class CalibrationWindow(QWidget):
         backdrop = QColor(theme.BASE)
         backdrop.setAlpha(240)
         painter.fillRect(self.rect(), backdrop)
+        if self._phase == "prepare":
+            painter.end()
+            return
         if self._phase == "result":
             self._paint_checks(painter, w, h)
             painter.end()
@@ -572,9 +588,6 @@ class CalibrationWindow(QWidget):
             painter.end()
             return
         self._paint_guidance(painter, w, h, step)
-        if step.kind == "head":
-            self._paint_head_arcs(painter, self._display_pos[0] * w, self._display_pos[1] * h)
-
         # Target dot & progress ring.
         cx = self._display_pos[0] * w
         cy = self._display_pos[1] * h

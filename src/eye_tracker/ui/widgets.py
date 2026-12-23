@@ -19,6 +19,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
+from ..image_quality import Readiness
 from . import icons, theme
 from .overlay_window import MarkerPainting
 
@@ -329,6 +330,35 @@ class AccuracyView(QWidget):
         painter.setPen(QPen(QColor(theme.LINE), 1, style))
         painter.setBrush(Qt.BrushStyle.NoBrush)
         painter.drawPath(path)
+
+
+class ReadinessRow(QWidget):
+    """One line of the check before calibration: state icon, what is checked, what to do."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._icon = label()
+        self._icon.setFixedSize(20, 20)
+        self._name = label("", "Heading")
+        self._name.setFixedWidth(64)
+        self._text = label("", "Muted", wrap=True)
+        row = QHBoxLayout(self)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(theme.SPACE_2)
+        row.addWidget(self._icon)
+        row.addWidget(self._name)
+        row.addWidget(self._text, 1)
+        self.setFixedHeight(24)
+        self._state: Optional[Readiness] = None
+
+    def show_state(self, state: Readiness) -> None:
+        if state == self._state:
+            return
+        self._state = state
+        icon, color = ("check", theme.OK) if state.ok else ("alert", theme.WARN)
+        self._icon.setPixmap(icons.pixmap(icon, color, 20))
+        self._name.setText(state.name)
+        self._text.setText(state.text)
 
 
 class CameraView(QWidget):

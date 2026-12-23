@@ -17,7 +17,7 @@ from typing import Any, Literal, Optional, Sequence
 
 import numpy as np
 
-from .config import CALIBRATION_PATH
+from .config import CALIBRATION_PATH, CALIBRATION_SAMPLES_PATH
 
 # MediaPipe FaceLandmarker 478-point canonical indices.
 RIGHT_EYE_OUTER = 33
@@ -71,8 +71,7 @@ class GazeObservation:
 class CalibrationStep:
     """Single target point in the calibration sequence.
 
-    look:  head still, only the eyes move to the target.
-    head:  eyes stay on the target while the head turns, so the model can tell the two apart.
+    look:  the eyes go to the target first and the head follows slowly.
     check: measures the fitted model at a point it was not fitted on.
     """
 
@@ -80,7 +79,7 @@ class CalibrationStep:
     instruction: str
     settle_seconds: float = 0.42
     samples_needed: int = 30
-    kind: Literal["look", "head", "check"] = "look"
+    kind: Literal["look", "check"] = "look"
 
 
 @dataclass(frozen=True)
@@ -90,6 +89,15 @@ class CheckPoint:
     target: tuple[float, float]
     iris: tuple[float, float]
     fused: Optional[tuple[float, float]] = None
+
+
+def check_errors(checks: Sequence[CheckPoint], width: float, height: float, fused: bool) -> list[float]:
+    """Distance between target and prediction per check point, in the unit of width/height."""
+    errors = []
+    for point in checks:
+        got = point.fused if fused and point.fused is not None else point.iris
+        errors.append(math.hypot((got[0] - point.target[0]) * width, (got[1] - point.target[1]) * height))
+    return errors
 
 
 @dataclass
@@ -105,12 +113,7 @@ class CalibrationSummary:
     checks: tuple[CheckPoint, ...] = ()  # measured after fitting; empty in older files
 
     def check_errors(self, width: float, height: float, fused: bool) -> list[float]:
-        """Distance between target and prediction per check point, in the unit of width/height."""
-        errors = []
-        for point in self.checks:
-            got = point.fused if fused and point.fused is not None else point.iris
-            errors.append(math.hypot((got[0] - point.target[0]) * width, (got[1] - point.target[1]) * height))
-        return errors
+        return check_errors(self.checks, width, height, fused)
 
 
 def _lm_3d(landmarks: Sequence[Any], idx: int, aspect_ratio: float) -> np.ndarray:
@@ -401,29 +404,22 @@ def build_calibration_targets(mode: str = "13-point") -> list[tuple[float, float
 
 # Looked at after fitting. Away from every calibration target, so they show the real error.
 CHECK_TARGETS = ((0.50, 0.24), (0.82, 0.38), (0.62, 0.80), (0.20, 0.80), (0.18, 0.46))
-# Head turns are recorded at the center and near both sides, where the eyes are turned the most.
-HEAD_TARGETS = ((0.50, 0.50), (0.15, 0.50), (0.85, 0.50))
-HEAD_SAMPLES_PER_DIRECTION = 14
 
 
 def build_calibration_steps(mode: str = "13-point") -> list[CalibrationStep]:
-    """Eyes only over the grid, then head turns on fixed targets, then the check points."""
+    """The grid, then the check points.
+
+    On every grid target the eyes arrive first and the head follows. The same target is then seen
+    with several head angles, which lets the fit tell eye and head movement apart, and the angles
+    stay in the range of everyday use. Users who keep the head still or turn it at once still
+    give valid samples.
+    """
     steps = [
-        CalibrationStep(pt, "Başını sabit tut, noktaya yalnızca gözlerinle bak.", samples_needed=28)
+        CalibrationStep(pt, "Noktaya bak, başını da yavaşça ona doğru çevir.", samples_needed=42)
         for pt in build_calibration_targets(mode)
     ]
     steps += [
-        CalibrationStep(
-            pt,
-            "Gözünü noktadan ayırma, başını yavaşça her yöne çevir.",
-            settle_seconds=0.6,
-            samples_needed=4 * HEAD_SAMPLES_PER_DIRECTION,
-            kind="head",
-        )
-        for pt in HEAD_TARGETS
-    ]
-    steps += [
-        CalibrationStep(pt, "Noktaya her zamanki gibi bak, başın serbest.", samples_needed=20, kind="check")
+        CalibrationStep(pt, "Noktaya her zamanki gibi bak.", samples_needed=20, kind="check")
         for pt in CHECK_TARGETS
     ]
     return steps
@@ -704,6 +700,9 @@ class GazeCalibrator:
     _target_groups: list[tuple[tuple[float, float], list[np.ndarray]]] = field(
         default_factory=list, repr=False
     )
+    _check_groups: list[tuple[tuple[float, float], list[np.ndarray]]] = field(
+        default_factory=list, repr=False
+    )
 
     @property
     def is_calibrated(self) -> bool:
@@ -744,24 +743,44 @@ class GazeCalibrator:
         threshold = max(_REPEAT_MIN_ERROR, _REPEAT_RATIO * float(np.median(errors)))
         return [int(i) for i in np.argsort(-errors)[:limit] if errors[i] > threshold]
 
-    def add_check(
+    def measure(
         self, target_xy: tuple[float, float], feature_list: Sequence[np.ndarray], head_gain: float = 1.0
-    ) -> None:
-        """Record where the fitted models point while the user looks at `target_xy`."""
-        if self.iris is None or self.summary is None:
+    ) -> CheckPoint:
+        """Where the fitted models point while the user looks at `target_xy`."""
+        if self.iris is None:
             raise ValueError("Kontrol noktasından önce kalibrasyon hesaplanmalı.")
         nine = [f for f in feature_list if len(f) == FUSED_FEATURE_DIM]
         with_ai = self.fused is not None and len(nine) >= _MIN_FUSED_SAMPLES_PER_POINT
-        point = CheckPoint(
+        return CheckPoint(
             target=(float(target_xy[0]), float(target_xy[1])),
             iris=self.iris.predict(np.median([f[:RAW_FEATURE_DIM] for f in feature_list], axis=0), head_gain),
             fused=self.fused.predict(np.median(nine, axis=0), head_gain) if with_ai else None,
         )
+
+    def add_check(
+        self, target_xy: tuple[float, float], feature_list: Sequence[np.ndarray], head_gain: float = 1.0
+    ) -> None:
+        """Measure one check point; the measured error replaces the estimate from fitting."""
+        point = self.measure(target_xy, feature_list, head_gain)
+        assert self.summary is not None
+        self._check_groups.append((point.target, list(feature_list)))
         self.summary.checks += (point,)
-        # The measured error replaces the estimate from fitting as soon as it exists.
         used = [p.fused if p.fused is not None else p.iris for p in self.summary.checks]
         diff = np.array(used) - np.array([p.target for p in self.summary.checks])
         self.summary.quality_label = _quality_label(math.sqrt(float(np.mean(np.sum(diff * diff, axis=1)))))
+
+    def save_samples(self, path: Path = CALIBRATION_SAMPLES_PATH) -> None:
+        """Write the measured angles behind this calibration (no images)."""
+
+        def rows(groups: list[tuple[tuple[float, float], list[np.ndarray]]]) -> list[dict[str, Any]]:
+            return [
+                {"target": target, "features": [[round(float(v), 5) for v in f] for f in samples]}
+                for target, samples in groups
+            ]
+
+        path.parent.mkdir(parents=True, exist_ok=True)
+        payload = {"version": 1, "targets": rows(self._target_groups), "checks": rows(self._check_groups)}
+        path.write_text(json.dumps(payload), encoding="utf-8")
 
     def adopt(self, other: "GazeCalibrator") -> None:
         """Take over the fitted models of `other`."""
